@@ -96,13 +96,13 @@ def _build_bin_grid_2d(
         nbx = max(1, int(np.ceil((gx1 - gx0) / bsize)) + 1)
         nby = max(1, int(np.ceil((gy1 - gy0) / bsize)) + 1)
     inv_b = 1.0 / bsize
-    bx0 = np.clip(np.floor((lx - gx0) * inv_b).astype(np.int64), 0, nbx - 1)
-    bx1 = np.clip(np.floor((hx - gx0) * inv_b).astype(np.int64), 0, nbx - 1)
-    by0 = np.clip(np.floor((ly - gy0) * inv_b).astype(np.int64), 0, nby - 1)
-    by1 = np.clip(np.floor((hy - gy0) * inv_b).astype(np.int64), 0, nby - 1)
+    bx0 = np.clip(np.floor((lx - gx0) * inv_b).astype(np.int32), 0, nbx - 1)
+    bx1 = np.clip(np.floor((hx - gx0) * inv_b).astype(np.int32), 0, nbx - 1)
+    by0 = np.clip(np.floor((ly - gy0) * inv_b).astype(np.int32), 0, nby - 1)
+    by1 = np.clip(np.floor((hy - gy0) * inv_b).astype(np.int32), 0, nby - 1)
     sx = bx1 - bx0 + 1
     sy = by1 - by0 + 1
-    cnt = sx * sy
+    cnt = sx.astype(np.int64) * sy.astype(np.int64)
     total = int(cnt.sum())
     if total == 0:
         return np.zeros(nbx * nby + 1, np.int32), np.zeros(0, np.int32), gx0, gy0, inv_b, nbx, nby
@@ -113,9 +113,9 @@ def _build_bin_grid_2d(
         np.cumsum(cnt[:-1], out=starts[1:])
     local = np.arange(total, dtype=np.int64) - np.repeat(starts, cnt)
     dx, dy = np.divmod(local, sy[owner])
-    b_idx = (bx0[owner] + dx) * nby + (by0[owner] + dy)
+    b_idx = (bx0[owner] + dx.astype(np.int32)) * nby + (by0[owner] + dy.astype(np.int32))
     order = np.argsort(b_idx, kind="quicksort")
-    bin_ids = owner[order].astype(np.int32, copy=False)
+    bin_ids = np.ascontiguousarray(owner[order], dtype=np.int32)
     counts = np.bincount(b_idx, minlength=nbx * nby).astype(np.int32, copy=False)
     bin_offsets = np.empty(nbx * nby + 1, dtype=np.int32)
     bin_offsets[0] = 0
@@ -837,45 +837,98 @@ class _GpuOpeningScene:
     sheet_grid: _GpuSheetGrid
 
 
-def _build_tri_grid(whole: MeshTriangles, sight: MeshTriangles) -> _GpuTriGrid:
+def _merge_whole_sight_tris(
+    whole: MeshTriangles, sight: MeshTriangles
+) -> tuple[
+    npt.NDArray[np.float64],
+    npt.NDArray[np.float64],
+    npt.NDArray[np.float64],
+    npt.NDArray[np.int8],
+    npt.NDArray[np.uint8],
+    npt.NDArray[np.uint8],
+    npt.NDArray[np.int32],
+    npt.NDArray[np.int32],
+    npt.NDArray[np.bool_],
+    npt.NDArray[np.bool_],
+]:
+    """Deduplicate non-wall triangles shared between `whole` and `sight` whenever `flat8` and `crossing` agree."""
     from mapgen.sim._hullfield_build import CELL, _faces, _may_widen, _non_wall_index  # noqa: PLC0415
 
     w_ids, w_nz, w_lo, w_hi = _non_wall_index(whole)
     s_ids, s_nz, s_lo, s_hi = _non_wall_index(sight)
-
-    # Map whole & sight non-wall triangles into a unified table (preserving exact face ranks).
-    w_tri = whole.tri[w_ids]
+    w_tri, s_tri = whole.tri[w_ids], sight.tri[s_ids]
     w_cross, _ = _faces(whole.sheet[w_ids], w_nz)
-    w_flat8 = _may_widen(whole, w_ids, w_nz, CELL)
-    s_tri = sight.tri[s_ids]
     s_cross, _ = _faces(sight.sheet[s_ids], s_nz)
+    w_flat8 = _may_widen(whole, w_ids, w_nz, CELL)
     s_flat8 = _may_widen(sight, s_ids, s_nz, CELL)
     s_flat4 = _may_widen(sight, s_ids, s_nz, CELL / 2.0)
 
-    # Keep whole and sight entries separate when they can differ in widening/rank, or merge shared ones
-    # cleanly via their exact per-mode flags: keeping whole entries (in_whole=1) and sight entries (in_sight=1)
-    # when sight is not identical to whole avoids any mismatch in `may_widen` or `crossing`!
     if sight is whole:
-        tri = w_tri
-        lo, hi = w_lo, w_hi
-        cross = w_cross.astype(np.int8)
-        in_w = np.ones(len(w_ids), np.uint8)
-        in_s = np.ones(len(w_ids), np.uint8)
-        wrank = w_ids.astype(np.int32)
-        srank = w_ids.astype(np.int32)
-        flat8 = w_flat8
-        flat4 = s_flat4
-    else:
-        tri = np.concatenate([w_tri, s_tri], axis=0)
-        lo = np.concatenate([w_lo, s_lo], axis=0)
-        hi = np.concatenate([w_hi, s_hi], axis=0)
-        cross = np.concatenate([w_cross, s_cross]).astype(np.int8)
-        in_w = np.concatenate([np.ones(len(w_ids), np.uint8), np.zeros(len(s_ids), np.uint8)])
-        in_s = np.concatenate([np.zeros(len(w_ids), np.uint8), np.ones(len(s_ids), np.uint8)])
-        wrank = np.concatenate([w_ids, np.zeros(len(s_ids), np.int64)]).astype(np.int32)
-        srank = np.concatenate([np.zeros(len(w_ids), np.int64), s_ids]).astype(np.int32)
-        flat8 = np.concatenate([w_flat8, s_flat8])
-        flat4 = np.concatenate([np.zeros(len(w_ids), np.bool_), s_flat4])
+        ones = np.ones(len(w_ids), np.uint8)
+        ranks = w_ids.astype(np.int32)
+        return w_tri, w_lo, w_hi, w_cross.astype(np.int8), ones, ones, ranks, ranks, w_flat8, s_flat4
+
+    if whole.own is not None and sight.own is not None and len(w_ids) > 0 and len(s_ids) > 0:
+        w_orig = np.flatnonzero(whole.own)[w_ids]
+        s_orig = np.flatnonzero(sight.own)[s_ids]
+        pos = np.searchsorted(s_orig, w_orig)
+        in_bounds = pos < len(s_orig)
+        matched_s = np.where(in_bounds, pos, 0)
+        can_merge = (
+            in_bounds
+            & (s_orig[matched_s] == w_orig)
+            & (w_flat8 == s_flat8[matched_s])
+            & (w_cross == s_cross[matched_s])
+        )
+        s_merged = np.zeros(len(s_ids), dtype=np.bool_)
+        s_merged[matched_s[can_merge]] = True
+        s_rem = np.flatnonzero(~s_merged)
+        m_srank = np.where(can_merge, s_ids[matched_s], 0)
+        m_flat4 = np.where(can_merge, s_flat4[matched_s], False)
+        if len(s_rem) == 0:
+            return (
+                w_tri,
+                w_lo,
+                w_hi,
+                w_cross.astype(np.int8),
+                np.ones(len(w_ids), np.uint8),
+                can_merge.astype(np.uint8),
+                w_ids.astype(np.int32),
+                m_srank.astype(np.int32),
+                w_flat8,
+                m_flat4,
+            )
+        return (
+            np.concatenate([w_tri, s_tri[s_rem]], axis=0),
+            np.concatenate([w_lo, s_lo[s_rem]], axis=0),
+            np.concatenate([w_hi, s_hi[s_rem]], axis=0),
+            np.concatenate([w_cross, s_cross[s_rem]]).astype(np.int8),
+            np.concatenate([np.ones(len(w_ids), np.uint8), np.zeros(len(s_rem), np.uint8)]),
+            np.concatenate([can_merge.astype(np.uint8), np.ones(len(s_rem), np.uint8)]),
+            np.concatenate([w_ids, np.zeros(len(s_rem), np.int64)]).astype(np.int32),
+            np.concatenate([m_srank, s_ids[s_rem]]).astype(np.int32),
+            np.concatenate([w_flat8, s_flat8[s_rem]]),
+            np.concatenate([m_flat4, s_flat4[s_rem]]),
+        )
+
+    return (
+        np.concatenate([w_tri, s_tri], axis=0),
+        np.concatenate([w_lo, s_lo], axis=0),
+        np.concatenate([w_hi, s_hi], axis=0),
+        np.concatenate([w_cross, s_cross]).astype(np.int8),
+        np.concatenate([np.ones(len(w_ids), np.uint8), np.zeros(len(s_ids), np.uint8)]),
+        np.concatenate([np.zeros(len(w_ids), np.uint8), np.ones(len(s_ids), np.uint8)]),
+        np.concatenate([w_ids, np.zeros(len(s_ids), np.int64)]).astype(np.int32),
+        np.concatenate([np.zeros(len(w_ids), np.int64), s_ids]).astype(np.int32),
+        np.concatenate([w_flat8, s_flat8]),
+        np.concatenate([np.zeros(len(w_ids), np.bool_), s_flat4]),
+    )
+
+
+def _build_tri_grid(whole: MeshTriangles, sight: MeshTriangles) -> _GpuTriGrid:
+    from mapgen.sim._hullfield_build import CELL  # noqa: PLC0415
+
+    tri, lo, hi, cross, in_w, in_s, wrank, srank, flat8, flat4 = _merge_whole_sight_tris(whole, sight)
 
     n_tris = len(tri)
     spans = hi[:, :2] - lo[:, :2] if n_tris else np.zeros((0, 2), np.float64)
@@ -935,9 +988,9 @@ def _build_sheet_grid(whole: MeshTriangles, sight: MeshTriangles) -> _GpuSheetGr
 
     w_sh = whole.sheet_ids if whole.sheet_ids is not None else np.flatnonzero(whole.sheet)
     s_sh = sight.sheet_ids if sight.sheet_ids is not None else np.flatnonzero(sight.sheet)
-    wu8_set = set(_upright_sheet_index(whole, CELL)[0].tolist())
-    su8_set = set(_upright_sheet_index(sight, CELL)[0].tolist())
-    su4_set = set(_upright_sheet_index(sight, CELL / 2.0)[0].tolist())
+    wu8_ids = _upright_sheet_index(whole, CELL)[0]
+    su8_ids = _upright_sheet_index(sight, CELL)[0]
+    su4_ids = _upright_sheet_index(sight, CELL / 2.0)[0]
 
     tri_parts: list[npt.NDArray[np.float64]] = []
     lo_parts: list[npt.NDArray[np.float64]] = []
@@ -946,15 +999,14 @@ def _build_sheet_grid(whole: MeshTriangles, sight: MeshTriangles) -> _GpuSheetGr
 
     if len(w_sh):
         wf = np.full(len(w_sh), 8, dtype=np.uint8)
-        for i, tid in enumerate(w_sh.tolist()):
-            if tid in wu8_set:
-                wf[i] |= 1
-            if sight is whole:
-                wf[i] |= 16
-                if tid in su8_set:
-                    wf[i] |= 2
-                if tid in su4_set:
-                    wf[i] |= 4
+        if len(wu8_ids):
+            wf[np.isin(w_sh, wu8_ids)] |= np.uint8(1)
+        if sight is whole:
+            wf |= np.uint8(16)
+            if len(su8_ids):
+                wf[np.isin(w_sh, su8_ids)] |= np.uint8(2)
+            if len(su4_ids):
+                wf[np.isin(w_sh, su4_ids)] |= np.uint8(4)
         tri_parts.append(whole.tri[w_sh])
         lo_parts.append(whole.lo[w_sh, :2])
         hi_parts.append(whole.hi[w_sh, :2])
@@ -962,11 +1014,10 @@ def _build_sheet_grid(whole: MeshTriangles, sight: MeshTriangles) -> _GpuSheetGr
 
     if sight is not whole and len(s_sh):
         sf = np.full(len(s_sh), 16, dtype=np.uint8)
-        for i, tid in enumerate(s_sh.tolist()):
-            if tid in su8_set:
-                sf[i] |= 2
-            if tid in su4_set:
-                sf[i] |= 4
+        if len(su8_ids):
+            sf[np.isin(s_sh, su8_ids)] |= np.uint8(2)
+        if len(su4_ids):
+            sf[np.isin(s_sh, su4_ids)] |= np.uint8(4)
         tri_parts.append(sight.tri[s_sh])
         lo_parts.append(sight.lo[s_sh, :2])
         hi_parts.append(sight.hi[s_sh, :2])

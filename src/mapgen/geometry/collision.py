@@ -985,17 +985,44 @@ def _packed_model(bsp: BSP, model: str, suffix: str) -> bytes | None:
     return None
 
 
+_PROP_PIECES_CACHE_LOCK: Final = threading.Lock()
+_PROP_PIECES_CACHE_MAX: Final = 4096
+_PROP_PIECES_CACHE: OrderedDict[tuple[str, str, int, int], list[ConvexPiece]] = OrderedDict()
+
+
+def _loose_file_cache_key(kind: str, path: Path) -> tuple[str, str, int, int] | None:
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    return (kind, str(path.resolve()), st.st_mtime_ns, st.st_size)
+
+
 def _physics_pieces(bsp: BSP, models_root: Path | None, model: str) -> list[ConvexPiece]:
     """The convex pieces of a model's ``.phy``: the loose file under ``models_root`` when there is one, else the
     one packed in the map; none when neither exists."""
     path = None if models_root is None else _physics_model(models_root, model)
+    cache_key = None if path is None else _loose_file_cache_key("phy", path)
+    if cache_key is not None:
+        with _PROP_PIECES_CACHE_LOCK:
+            cached = _PROP_PIECES_CACHE.get(cache_key)
+            if cached is not None:
+                _PROP_PIECES_CACHE.move_to_end(cache_key)
+                return cached
     data = path.read_bytes() if path is not None else _packed_model(bsp, model, ".phy")
     if data is None:
         return []
     try:
-        return read_phy(data)
+        pieces = read_phy(data)
     except PhyError as error:
         raise PhyError(f"{path or model}: {error}") from error
+    if cache_key is not None:
+        with _PROP_PIECES_CACHE_LOCK:
+            _PROP_PIECES_CACHE[cache_key] = pieces
+            _PROP_PIECES_CACHE.move_to_end(cache_key)
+            while len(_PROP_PIECES_CACHE) > _PROP_PIECES_CACHE_MAX:
+                _PROP_PIECES_CACHE.popitem(last=False)
+    return pieces
 
 
 def _read_model(bsp: BSP, models_root: Path | None, model: str) -> Model | None:
@@ -1021,16 +1048,33 @@ def _read_model(bsp: BSP, models_root: Path | None, model: str) -> Model | None:
 def _hull_box(bsp: BSP, models_root: Path | None, model: str) -> list[ConvexPiece]:
     """The box of a model's hull (``hull_min`` to ``hull_max`` of its ``.mdl``) as one convex piece; none when its
     ``.mdl`` cannot be read (`_read_model`) or the box is empty."""
+    path = None if models_root is None else _model_file(models_root, model, ".mdl")
+    cache_key = None if path is None else _loose_file_cache_key("hull", path)
+    if cache_key is not None:
+        with _PROP_PIECES_CACHE_LOCK:
+            cached = _PROP_PIECES_CACHE.get(cache_key)
+            if cached is not None:
+                _PROP_PIECES_CACHE.move_to_end(cache_key)
+                return cached
     mdl = _read_model(bsp, models_root, model)
     if mdl is None:
-        return []
-    low = np.array(tuple(mdl.hull_min), dtype=np.float64)
-    high = np.array(tuple(mdl.hull_max), dtype=np.float64)
-    if not (np.isfinite(low).all() and np.isfinite(high).all() and (high > low).all()):
-        return []
-    corners = np.array(list(itertools.product(*zip(low, high, strict=True))), dtype=np.float64)
-    hull = trimesh.convex.convex_hull(corners)
-    return [ConvexPiece(np.asarray(hull.vertices, np.float64), np.asarray(hull.faces, np.int64))]
+        pieces: list[ConvexPiece] = []
+    else:
+        low = np.array(tuple(mdl.hull_min), dtype=np.float64)
+        high = np.array(tuple(mdl.hull_max), dtype=np.float64)
+        if not (np.isfinite(low).all() and np.isfinite(high).all() and (high > low).all()):
+            pieces = []
+        else:
+            corners = np.array(list(itertools.product(*zip(low, high, strict=True))), dtype=np.float64)
+            hull = trimesh.convex.convex_hull(corners)
+            pieces = [ConvexPiece(np.asarray(hull.vertices, np.float64), np.asarray(hull.faces, np.int64))]
+    if cache_key is not None:
+        with _PROP_PIECES_CACHE_LOCK:
+            _PROP_PIECES_CACHE[cache_key] = pieces
+            _PROP_PIECES_CACHE.move_to_end(cache_key)
+            while len(_PROP_PIECES_CACHE) > _PROP_PIECES_CACHE_MAX:
+                _PROP_PIECES_CACHE.popitem(last=False)
+    return pieces
 
 
 # Entities that place a model with a ``solid`` key: solid at the start of the round when the key is not 0.

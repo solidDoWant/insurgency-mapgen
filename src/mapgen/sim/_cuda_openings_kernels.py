@@ -32,7 +32,7 @@ __device__ __forceinline__ float neg_inf_f() {
 }
 
 #define MAX_SPANS 64
-#define MAX_RAY_HITS 192
+#define MAX_RAY_HITS 256
 #define MAX_WALLS 32
 #define MAX_CELL_SOLIDS 512
 #define MAX_CELL_GAPS 1024
@@ -1260,6 +1260,96 @@ __device__ void collect_tri_hits(
     }
 }
 
+struct CachedTriHit {
+    double z;
+    i64 q_tie;
+    i32 tid;
+    u8 inner;
+};
+
+// Traverse the cell=8 triangle bin ONCE per (px, py) for both `whole` and `sight` across [z_all_lo, z_all_hi].
+__device__ void collect_tri_hits_cell8_both(
+    const TriGridView& tg, double px, double py,
+    double clip_x0, double clip_y0, double clip_x1, double clip_y1,
+    double z_all_lo, double z_all_hi,
+    CachedTriHit* out_hits, i32& n_hits, bool& overflow
+) {
+    n_hits = 0;
+    if (tg.n_tris == 0 || tg.nbx <= 0 || tg.nby <= 0) return;
+    i32 bx = (i32)floor((px - tg.grid_x0) * tg.inv_bin);
+    i32 by = (i32)floor((py - tg.grid_y0) * tg.inv_bin);
+    if (bx < 0 || bx >= tg.nbx || by < 0 || by >= tg.nby) return;
+    i32 b = bx * tg.nby + by;
+    i32 t0 = tg.bin_offsets[b];
+    i32 t1 = tg.bin_offsets[b + 1];
+    const double EDGE = 1e-6;
+    for (i32 k = t0; k < t1; ++k) {
+        i32 t = tg.bin_ids[k];
+        if ((tg.in_whole[t] | tg.in_sight[t]) == 0) continue;
+        if (tg.hi_x[t] < clip_x0 || tg.lo_x[t] > clip_x1 ||
+            tg.hi_y[t] < clip_y0 || tg.lo_y[t] > clip_y1) {
+            continue;
+        }
+        if (tg.hi_z[t] < z_all_lo || tg.lo_z[t] > z_all_hi) continue;
+        double tmx = tg.tm8_x[t];
+        double tmy = tg.tm8_y[t];
+        bool is_thin = (tmx >= 0.0);
+        double pad_x = is_thin ? tmx : 0.0;
+        double pad_y = is_thin ? tmy : 0.0;
+        if (px < tg.lo_x[t] - pad_x - 1e-9 || px > tg.hi_x[t] + pad_x + 1e-9 ||
+            py < tg.lo_y[t] - pad_y - 1e-9 || py > tg.hi_y[t] + pad_y + 1e-9) {
+            continue;
+        }
+        double ax = tg.ax[t], ay = tg.ay[t];
+        double v0x = tg.cx[t] - ax, v0y = tg.cy[t] - ay;
+        double v1x = tg.bx[t] - ax, v1y = tg.by[t] - ay;
+        double den = v0x * v1y - v1x * v0y;
+        if (!(fabs(den) > 1e-9)) continue;
+        double v2x = px - ax, v2y = py - ay;
+        double u = (v2x * v1y - v1x * v2y) / den;
+        double v = (v0x * v2y - v2x * v0y) / den;
+        bool hit = (u >= -1e-9) && (v >= -1e-9) && (u + v <= 1.0 + 1e-9);
+        if (!hit && is_thin) {
+            hit = (px >= tg.lo_x[t] - tmx) && (px <= tg.hi_x[t] + tmx) &&
+                  (py >= tg.lo_y[t] - tmy) && (py <= tg.hi_y[t] + tmy);
+        }
+        if (!hit) continue;
+        if (n_hits >= MAX_RAY_HITS) {
+            overflow = true;
+            return;
+        }
+        double az = tg.az[t];
+        double z_raw = az + u * (tg.cz[t] - az) + v * (tg.bz[t] - az);
+        double z_r = rint(z_raw * 1000000.0) / 1000000.0;
+        u8 inner = (!is_thin && (u > EDGE) && (v > EDGE) && (u + v < 1.0 - EDGE)) ? 1 : 0;
+        out_hits[n_hits].z = z_r;
+        out_hits[n_hits].q_tie = -llrint(rint(z_r * 1000.0));
+        out_hits[n_hits].tid = t;
+        out_hits[n_hits].inner = inner;
+        ++n_hits;
+    }
+}
+
+__device__ __forceinline__ void filter_cached_tri_hits(
+    const TriGridView& tg,
+    const CachedTriHit* cached, i32 n_cached,
+    bool is_whole, double z_lo, double z_hi,
+    RayHit* hits, i32& n_hits
+) {
+    n_hits = 0;
+    for (i32 i = 0; i < n_cached; ++i) {
+        i32 t = cached[i].tid;
+        if (is_whole ? (tg.in_whole[t] == 0) : (tg.in_sight[t] == 0)) continue;
+        if (tg.hi_z[t] < z_lo || tg.lo_z[t] > z_hi) continue;
+        hits[n_hits].z = cached[i].z;
+        hits[n_hits].q_tie = cached[i].q_tie;
+        hits[n_hits].step = (i32)tg.crossing[t];
+        hits[n_hits].order_id = is_whole ? tg.whole_rank[t] : tg.sight_rank[t];
+        hits[n_hits].inner = cached[i].inner;
+        ++n_hits;
+    }
+}
+
 __device__ bool check_mode_window_opening(
     const TriGridView& tg,
     double px, double py,
@@ -1270,16 +1360,21 @@ __device__ bool check_mode_window_opening(
     const double* w_lo, const double* w_hi, i32 w_cnt,
     const double* real_lo, const double* real_hi, i32 real_cnt,
     const double* chk_lo, const double* chk_hi, i32 n_chk,
+    const CachedTriHit* cached, i32 n_cached,
     bool& overflow
 ) {
     const double WALL_EDGE = 0.002;
     RayHit hits[MAX_RAY_HITS];
     i32 n_hits = 0;
-    collect_tri_hits(
-        tg, px, py, is_whole, cell_is_4, clip_x0, clip_y0, clip_x1, clip_y1,
-        z_lo, z_hi, hits, n_hits, overflow
-    );
-    if (overflow) return false;
+    if (cached != 0) {
+        filter_cached_tri_hits(tg, cached, n_cached, is_whole, z_lo, z_hi, hits, n_hits);
+    } else {
+        collect_tri_hits(
+            tg, px, py, is_whole, cell_is_4, clip_x0, clip_y0, clip_x1, clip_y1,
+            z_lo, z_hi, hits, n_hits, overflow
+        );
+        if (overflow) return false;
+    }
 
     // Count entered above z_hi - WALL_EDGE
     i32 entered = 0;
@@ -1450,6 +1545,19 @@ extern "C" __global__ void opening_cells_kernel(
     double clip8_x1 = box_x1 + shift_x;
     double clip8_y1 = box_y1 + shift_y;
 
+    double z_all_lo = over_lo;
+    double z_all_hi = over_hi;
+    for (i32 wi = 0; wi < n_win; ++wi) {
+        if (win_lo[wi] < z_all_lo) z_all_lo = win_lo[wi];
+        if (win_hi[wi] > z_all_hi) z_all_hi = win_hi[wi];
+    }
+    CachedTriHit c8_hits[MAX_RAY_HITS];
+    i32 n_c8 = 0;
+    collect_tri_hits_cell8_both(
+        tg, px, py, clip8_x0, clip8_y0, clip8_x1, clip8_y1, z_all_lo, z_all_hi, c8_hits, n_c8, ov
+    );
+    if (ov) { out_overflow_part[part_id] = 1; return; }
+
     // 1. Whole (cell=8): over_all + windows
     double w_lo[MAX_WALLS], w_hi[MAX_WALLS];
     i32 w_cnt = 0;
@@ -1459,7 +1567,7 @@ extern "C" __global__ void opening_cells_kernel(
     if (check_mode_window_opening(
             tg, px, py, true, false, clip8_x0, clip8_y0, clip8_x1, clip8_y1,
             over_lo, over_hi, 0, 0, w_lo, w_hi, w_cnt,
-            real_all_lo, real_all_hi, real_all_cnt, ow_lo, ow_hi, n_ow, ov)) {
+            real_all_lo, real_all_hi, real_all_cnt, ow_lo, ow_hi, n_ow, c8_hits, n_c8, ov)) {
         out_found_pt[pt] = 1;
         return;
     }
@@ -1471,7 +1579,7 @@ extern "C" __global__ void opening_cells_kernel(
         if (check_mode_window_opening(
                 tg, px, py, true, false, clip8_x0, clip8_y0, clip8_x1, clip8_y1,
                 win_lo[wi], win_hi[wi], iv, ic, w_lo, w_hi, w_cnt,
-                real_all_lo, real_all_hi, real_all_cnt, &win_lo[wi], &win_hi[wi], 1, ov)) {
+                real_all_lo, real_all_hi, real_all_cnt, &win_lo[wi], &win_hi[wi], 1, c8_hits, n_c8, ov)) {
             out_found_pt[pt] = 1;
             return;
         }
@@ -1485,7 +1593,7 @@ extern "C" __global__ void opening_cells_kernel(
     if (check_mode_window_opening(
             tg, px, py, false, false, clip8_x0, clip8_y0, clip8_x1, clip8_y1,
             over_lo, over_hi, 0, 0, w_lo, w_hi, w_cnt,
-            real_v_lo, real_v_hi, real_v_cnt, ow_lo, ow_hi, n_ow, ov)) {
+            real_v_lo, real_v_hi, real_v_cnt, ow_lo, ow_hi, n_ow, c8_hits, n_c8, ov)) {
         out_found_pt[pt] = 1;
         return;
     }
@@ -1496,7 +1604,7 @@ extern "C" __global__ void opening_cells_kernel(
         if (check_mode_window_opening(
                 tg, px, py, false, false, clip8_x0, clip8_y0, clip8_x1, clip8_y1,
                 win_lo[wi], win_hi[wi], iv, 0, w_lo, w_hi, w_cnt,
-                real_v_lo, real_v_hi, real_v_cnt, &win_lo[wi], &win_hi[wi], 1, ov)) {
+                real_v_lo, real_v_hi, real_v_cnt, &win_lo[wi], &win_hi[wi], 1, c8_hits, n_c8, ov)) {
             out_found_pt[pt] = 1;
             return;
         }
@@ -1512,7 +1620,7 @@ extern "C" __global__ void opening_cells_kernel(
         if (check_mode_window_opening(
                 tg, px, py, false, true, box_x0, box_y0, box_x1, box_y1,
                 win_lo[wi], win_hi[wi], iv, 0, w_lo, w_hi, w_cnt,
-                real_v_lo, real_v_hi, real_v_cnt, &win_lo[wi], &win_hi[wi], 1, ov)) {
+                real_v_lo, real_v_hi, real_v_cnt, &win_lo[wi], &win_hi[wi], 1, 0, 0, ov)) {
             out_found_pt[pt] = 1;
             return;
         }
@@ -1566,6 +1674,7 @@ __device__ bool check_mode_window_unended(
     const double* w_lo, const double* w_hi, i32 w_cnt,
     const i64* op_keys, const float* op_lo, const float* op_hi, const u64* op_mask, i32 op_n,
     const double* real_lo, const double* real_hi, i32 real_cnt,
+    const CachedTriHit* cached, i32 n_cached,
     bool& overflow
 ) {
     const double WALL_EDGE = 0.002;
@@ -1573,11 +1682,15 @@ __device__ bool check_mode_window_unended(
 
     RayHit raw_hits[MAX_RAY_HITS];
     i32 n_raw = 0;
-    collect_tri_hits(
-        tg, px, py, is_whole, cell_is_4, clip_x0, clip_y0, clip_x1, clip_y1,
-        z_lo, z_hi, raw_hits, n_raw, overflow
-    );
-    if (overflow) return false;
+    if (cached != 0) {
+        filter_cached_tri_hits(tg, cached, n_cached, is_whole, z_lo, z_hi, raw_hits, n_raw);
+    } else {
+        collect_tri_hits(
+            tg, px, py, is_whole, cell_is_4, clip_x0, clip_y0, clip_x1, clip_y1,
+            z_lo, z_hi, raw_hits, n_raw, overflow
+        );
+        if (overflow) return false;
+    }
 
     i32 entered = 0;
     for (i32 i = 0; i < n_raw; ++i) {
@@ -1988,6 +2101,21 @@ extern "C" __global__ void unended_columns_kernel(
     double clip8_x1 = box_x1 + shift_x;
     double clip8_y1 = box_y1 + shift_y;
 
+    CachedTriHit c8_hits[MAX_RAY_HITS];
+    i32 n_c8 = 0;
+    if (n_win > 0) {
+        double z_all_lo = win_lo[0];
+        double z_all_hi = win_hi[0];
+        for (i32 wi = 1; wi < n_win; ++wi) {
+            if (win_lo[wi] < z_all_lo) z_all_lo = win_lo[wi];
+            if (win_hi[wi] > z_all_hi) z_all_hi = win_hi[wi];
+        }
+        collect_tri_hits_cell8_both(
+            tg, px, py, clip8_x0, clip8_y0, clip8_x1, clip8_y1, z_all_lo, z_all_hi, c8_hits, n_c8, ov
+        );
+        if (ov) { out_suspect_part[part_id] = 1; return; }
+    }
+
     // 1. Whole (cell=8): add whole sheet_columns to real
     double real_lo[MAX_SPANS], real_hi[MAX_SPANS];
     i32 real_cnt = wid_all_cnt;
@@ -2007,7 +2135,7 @@ extern "C" __global__ void unended_columns_kernel(
         bool bad = check_mode_window_unended(
             tg, vss, css, px, py, true, false, clip8_x0, clip8_y0, clip8_x1, clip8_y1,
             win_lo[wi], win_hi[wi], iv, ic, w_lo, w_hi, w_cnt,
-            op_m_keys, op_m_lo, op_m_hi, op_m_mask, op_m_n, real_lo, real_hi, real_cnt, ov
+            op_m_keys, op_m_lo, op_m_hi, op_m_mask, op_m_n, real_lo, real_hi, real_cnt, c8_hits, n_c8, ov
         );
         if (bad || ov) {
             out_suspect_part[part_id] = 1;
@@ -2030,7 +2158,7 @@ extern "C" __global__ void unended_columns_kernel(
         bool bad = check_mode_window_unended(
             tg, vss, css, px, py, false, false, clip8_x0, clip8_y0, clip8_x1, clip8_y1,
             win_lo[wi], win_hi[wi], iv, 0, w_lo, w_hi, w_cnt,
-            op_v_keys, op_v_lo, op_v_hi, op_v_mask, op_v_n, real_lo, real_hi, real_cnt, ov
+            op_v_keys, op_v_lo, op_v_hi, op_v_mask, op_v_n, real_lo, real_hi, real_cnt, c8_hits, n_c8, ov
         );
         if (bad || ov) {
             out_suspect_part[part_id] = 1;
@@ -2050,7 +2178,7 @@ extern "C" __global__ void unended_columns_kernel(
         bool bad = check_mode_window_unended(
             tg, vss, css, px, py, false, true, box_x0, box_y0, box_x1, box_y1,
             win_lo[wi], win_hi[wi], iv, 0, w_lo, w_hi, w_cnt,
-            op_v_keys, op_v_lo, op_v_hi, op_v_mask, op_v_n, real_lo, real_hi, real_cnt, ov
+            op_v_keys, op_v_lo, op_v_hi, op_v_mask, op_v_n, real_lo, real_hi, real_cnt, 0, 0, ov
         );
         if (bad || ov) {
             out_suspect_part[part_id] = 1;

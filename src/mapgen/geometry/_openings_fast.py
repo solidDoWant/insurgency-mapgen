@@ -223,6 +223,9 @@ def _build_bucket(
     )
 
 
+_ARANGE_6: Final = np.arange(6)
+
+
 def _is_axis_box_fast(
     normals: NDArray[np.float64], dists: NDArray[np.float64], low: NDArray[np.float64], high: NDArray[np.float64]
 ) -> bool:
@@ -232,7 +235,7 @@ def _is_axis_box_fast(
     if int(np.count_nonzero(abs_n > 1e-9)) != 6:
         return False
     axes = np.argmax(abs_n, axis=1)
-    vals = normals[np.arange(6), axes]
+    vals = normals[_ARANGE_6, axes]
     expected = np.where(vals > 0, high[axes] * vals, low[axes] * vals)
     return bool(np.all(np.abs(dists - expected) <= 1e-6 * np.abs(vals)))
 

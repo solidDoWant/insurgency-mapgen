@@ -69,11 +69,16 @@ _SCAN_BLOCK: Final = 256
 
 _CUDA_SOURCE: Final = r"""
 #define HULL_HALF_WIDTH 17.0f
+#define HULL_HALF_WIDTH_D 17.0
 #define STANCE_STAND    75.0f
 #define STANCE_PRONE    24.0
+#define STANCE_CROUCH_CLR_D 49.03125
 #define STEP_HEIGHT     18.0f
+#define STEP_HEIGHT_D   18.0
+#define PAD_D           64.0
 #define CLEARANCE       0.03125f
 #define LAYERS          4
+#define MAX_CHOSEN_FLOORS 64
 #define CELL_F          8.0f
 #define STRIDE_F        4.0f
 #define FATAL_DROP_F    324.0f
@@ -1020,8 +1025,8 @@ __device__ __forceinline__ int binary_search_i64_idx(
     return -1;
 }
 
-#define MAX_OPEN_BASE_HITS   64
-#define MAX_OPEN_MERGED_HITS 128
+#define MAX_OPEN_BASE_HITS   128
+#define MAX_OPEN_MERGED_HITS 256
 
 __device__ __forceinline__ bool merged_hit_less(
     double z1, int s1, int f1,
@@ -1088,6 +1093,105 @@ __device__ __forceinline__ void sort_merged_hits(
     }
 }
 
+__device__ __noinline__ void select_chosen_layers(
+    double px,
+    double py,
+    const double* all_z,
+    const double* all_room,
+    int found,
+    const double* __restrict__ w_lo_x,
+    const double* __restrict__ w_hi_x,
+    const double* __restrict__ w_lo_y,
+    const double* __restrict__ w_hi_y,
+    const double* __restrict__ w_z0,
+    const double* __restrict__ w_z1,
+    const double* __restrict__ w_z2,
+    const double* __restrict__ w_z3,
+    const int* __restrict__ w_bin_off,
+    const int* __restrict__ w_bin_ids,
+    double w_gx0,
+    double w_gy0,
+    double w_inv_bin,
+    int w_nbx,
+    int w_nby,
+    int n_walked,
+    float* __restrict__ out_floors,
+    float* __restrict__ out_free,
+    int g_ray
+) {
+    double dist[MAX_CHOSEN_FLOORS];
+    for (int f = 0; f < found; ++f) {
+        dist[f] = d_pos_inf();
+    }
+    if (n_walked > 0 && w_nbx > 0 && w_nby > 0) {
+        int bx = (int)floor((px - w_gx0) * w_inv_bin);
+        int by = (int)floor((py - w_gy0) * w_inv_bin);
+        if (bx >= 0 && bx < w_nbx && by >= 0 && by < w_nby) {
+            int bi = bx * w_nby + by;
+            int s0 = w_bin_off[bi];
+            int s1 = w_bin_off[bi + 1];
+            for (int k = s0; k < s1; ++k) {
+                int a = w_bin_ids[k];
+                double ox = fmax(fmax(w_lo_x[a] - px, px - w_hi_x[a]) - HULL_HALF_WIDTH_D, 0.0);
+                double oy = fmax(fmax(w_lo_y[a] - py, py - w_hi_y[a]) - HULL_HALF_WIDTH_D, 0.0);
+                double off = fmax(ox, oy);
+                if (off < PAD_D) {
+                    double dx = fmax(w_hi_x[a] - w_lo_x[a], 1e-9);
+                    double dy = fmax(w_hi_y[a] - w_lo_y[a], 1e-9);
+                    double ux = fmin(fmax((px - w_lo_x[a]) / dx, 0.0), 1.0);
+                    double uy = fmin(fmax((py - w_lo_y[a]) / dy, 0.0), 1.0);
+                    double north = w_z0[a] + (w_z1[a] - w_z0[a]) * ux;
+                    double south = w_z3[a] + (w_z2[a] - w_z3[a]) * ux;
+                    double height = north + (south - north) * uy;
+                    for (int f = 0; f < found; ++f) {
+                        if (fabs(all_z[f] - height) <= STEP_HEIGHT_D && off < dist[f]) {
+                            dist[f] = off;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    double rank[MAX_CHOSEN_FLOORS];
+    bool used[MAX_CHOSEN_FLOORS];
+    for (int f = 0; f < found; ++f) {
+        bool crouch = (all_room[f] >= STANCE_CROUCH_CLR_D);
+        double d_clamped = fmin(dist[f], 2.0 * PAD_D);
+        rank[f] = (crouch ? 0.0 : (4.0 * PAD_D)) + d_clamped;
+        used[f] = false;
+    }
+
+    int picked[LAYERS];
+    for (int s = 0; s < LAYERS; ++s) {
+        int best_f = -1;
+        double best_r = d_pos_inf();
+        for (int f = 0; f < found; ++f) {
+            if (used[f]) continue;
+            if (best_f < 0 || rank[f] < best_r) {
+                best_f = f;
+                best_r = rank[f];
+            }
+        }
+        used[best_f] = true;
+        picked[s] = best_f;
+    }
+    for (int i = 1; i < LAYERS; ++i) {
+        int key = picked[i];
+        int j = i - 1;
+        while (j >= 0 && picked[j] > key) {
+            picked[j + 1] = picked[j];
+            --j;
+        }
+        picked[j + 1] = key;
+    }
+    for (int slot = 0; slot < LAYERS; ++slot) {
+        int src = picked[LAYERS - 1 - slot];
+        out_floors[g_ray * LAYERS + slot] = (float)all_z[src];
+        out_free[g_ray * LAYERS + slot] = (float)all_room[src];
+    }
+}
+
 __device__ __noinline__ int scan_opening_ray_inline(
     const double* __restrict__ hit_z,
     const int* __restrict__ hit_face,
@@ -1101,6 +1205,24 @@ __device__ __noinline__ int scan_opening_ray_inline(
     int open_r0,
     int open_r1,
     unsigned long long bit_mask,
+    double px_area,
+    double py_area,
+    const double* __restrict__ w_lo_x,
+    const double* __restrict__ w_hi_x,
+    const double* __restrict__ w_lo_y,
+    const double* __restrict__ w_hi_y,
+    const double* __restrict__ w_z0,
+    const double* __restrict__ w_z1,
+    const double* __restrict__ w_z2,
+    const double* __restrict__ w_z3,
+    const int* __restrict__ w_bin_off,
+    const int* __restrict__ w_bin_ids,
+    double w_gx0,
+    double w_gy0,
+    double w_inv_bin,
+    int w_nbx,
+    int w_nby,
+    int n_walked,
     float* __restrict__ out_floors,
     float* __restrict__ out_free,
     int g_ray
@@ -1270,7 +1392,51 @@ __device__ __noinline__ int scan_opening_ray_inline(
     }
 
     if (found > LAYERS) {
-        return -1;
+        if (found > MAX_CHOSEN_FLOORS) {
+            return -1;
+        }
+        double all_z[MAX_CHOSEN_FLOORS];
+        double all_room[MAX_CHOSEN_FLOORS];
+        int depth2 = 0;
+        double ceiling2 = d_pos_inf();
+        double last2 = 0.0;
+        int f2 = 0;
+        long long pq2 = 0;
+        int ps2 = 0;
+        bool pi2 = false;
+        for (int i = 0; i < m_n; ++i) {
+            double h = m_z[i];
+            int step = m_step[i];
+            bool walk = (m_flags[i] & 1) != 0;
+            bool inner = (m_flags[i] & 2) != 0;
+            long long q = llrint(h * 1000.0);
+            bool repeat = (i > 0) && (q == pq2) && (step == ps2) && (step != 0) && !(inner || pi2);
+            pq2 = q;
+            ps2 = step;
+            pi2 = inner;
+            if (repeat) continue;
+            double room = fmin(ceiling2 - h, OPEN_D);
+            bool is_floor = (step >= 0) && (depth2 == 0) && walk && (room >= STANCE_PRONE) &&
+                            ((f2 == 0) || (last2 - h >= SAME_D));
+            if (is_floor) {
+                all_z[f2] = h;
+                all_room[f2] = room;
+                f2 += 1;
+                last2 = h;
+            }
+            bool zero_depth = (depth2 == 0);
+            if (step == 0 && zero_depth) ceiling2 = h;
+            depth2 += step;
+            if (depth2 < 0) depth2 = 0;
+            if (step < 0 && depth2 == 0) ceiling2 = h;
+        }
+        select_chosen_layers(
+            px_area, py_area, all_z, all_room, f2,
+            w_lo_x, w_hi_x, w_lo_y, w_hi_y, w_z0, w_z1, w_z2, w_z3,
+            w_bin_off, w_bin_ids, w_gx0, w_gy0, w_inv_bin, w_nbx, w_nby, n_walked,
+            out_floors, out_free, g_ray
+        );
+        return f2;
     }
     for (int slot = 0; slot < found; ++slot) {
         int src = found - 1 - slot;
@@ -1294,12 +1460,27 @@ extern "C" __global__ void scan_layers_kernel(
     const float* __restrict__ open_high,
     const unsigned long long* __restrict__ open_mask,
     int n_open_cells,
+    const double* __restrict__ w_lo_x,
+    const double* __restrict__ w_hi_x,
+    const double* __restrict__ w_lo_y,
+    const double* __restrict__ w_hi_y,
+    const double* __restrict__ w_z0,
+    const double* __restrict__ w_z1,
+    const double* __restrict__ w_z2,
+    const double* __restrict__ w_z3,
+    const int* __restrict__ w_bin_off,
+    const int* __restrict__ w_bin_ids,
+    double w_gx0,
+    double w_gy0,
+    double w_inv_bin,
+    int w_nbx,
+    int w_nby,
+    int n_walked,
     const double* __restrict__ box_origins,
     const int* __restrict__ box_nys,
     const int* __restrict__ box_cell_offsets,
     int n_boxes,
     double cell,
-    int has_walked,
     float* __restrict__ out_floors,
     float* __restrict__ out_free,
     unsigned char* __restrict__ patch_flags,
@@ -1319,6 +1500,9 @@ extern "C" __global__ void scan_layers_kernel(
     int open_r1 = 0;
     unsigned long long open_bit_mask = 0ULL;
     bool has_open = false;
+    double px_area = 0.0;
+    double py_area = 0.0;
+    bool have_area_xy = false;
 
     if (n_open_cells > 0) {
         int b = find_box_for_cell(box_cell_offsets, n_boxes, g_ray);
@@ -1328,6 +1512,9 @@ extern "C" __global__ void scan_layers_kernel(
         int iy = local - ix * ny;
         double px = box_origins[b * 2 + 0] + ix * cell;
         double py = box_origins[b * 2 + 1] + iy * cell;
+        px_area = (double)((float)box_origins[b * 2 + 0]) + (double)ix * cell;
+        py_area = (double)((float)box_origins[b * 2 + 1]) + (double)iy * cell;
+        have_area_xy = true;
         long long cx = (long long)floor(px / 8.0);
         long long cy = (long long)floor(py / 8.0);
         long long key = cx * (1LL << 32) + cy;
@@ -1373,6 +1560,9 @@ extern "C" __global__ void scan_layers_kernel(
             int res = scan_opening_ray_inline(
                 hit_z, hit_face, hit_meta, start, n, face_base,
                 open_low, open_high, open_mask, open_r0, open_r1, open_bit_mask,
+                px_area, py_area,
+                w_lo_x, w_hi_x, w_lo_y, w_hi_y, w_z0, w_z1, w_z2, w_z3,
+                w_bin_off, w_bin_ids, w_gx0, w_gy0, w_inv_bin, w_nbx, w_nby, n_walked,
                 out_floors, out_free, g_ray
             );
             if (res < 0) {
@@ -1434,15 +1624,74 @@ extern "C" __global__ void scan_layers_kernel(
             }
         }
 
-        int kept = (found < LAYERS) ? found : LAYERS;
-        for (int slot = 0; slot < kept; ++slot) {
-            int src = kept - 1 - slot;
-            out_floors[g_ray * LAYERS + slot] = (float)kept_z[src];
-            out_free[g_ray * LAYERS + slot] = (float)kept_room[src];
-        }
         if (found > LAYERS) {
-            patch_flags[g_ray] = 1;
-            atomicAdd(d_patch_count, 1);
+            if (found <= MAX_CHOSEN_FLOORS) {
+                if (!have_area_xy) {
+                    int b = find_box_for_cell(box_cell_offsets, n_boxes, g_ray);
+                    int local = g_ray - box_cell_offsets[b];
+                    int ny = box_nys[b];
+                    int ix = local / ny;
+                    int iy = local - ix * ny;
+                    px_area = (double)((float)box_origins[b * 2 + 0]) + (double)ix * cell;
+                    py_area = (double)((float)box_origins[b * 2 + 1]) + (double)iy * cell;
+                }
+                double all_z[MAX_CHOSEN_FLOORS];
+                double all_room[MAX_CHOSEN_FLOORS];
+                int depth2 = 0;
+                double ceiling2 = d_pos_inf();
+                double last2 = 0.0;
+                int f2 = 0;
+                long long pq2 = 0;
+                int ps2 = 0;
+                bool pi2 = false;
+                for (int k = 0; k < n; ++k) {
+                    double h = hit_z[start + k];
+                    unsigned char meta = hit_meta[start + k];
+                    int step = ((int)(meta & 3)) - 1;
+                    bool walk = (meta & 4) != 0;
+                    bool inner = (meta & 8) != 0;
+                    long long q = llrint(h * 1000.0);
+                    bool repeat = (k > 0) && (q == pq2) && (step == ps2) && (step != 0) && !(inner || pi2);
+                    pq2 = q;
+                    ps2 = step;
+                    pi2 = inner;
+                    if (repeat) continue;
+                    double room = fmin(ceiling2 - h, OPEN_D);
+                    bool is_floor = (step >= 0) && (depth2 == 0) && walk && (room >= STANCE_PRONE) &&
+                                    ((f2 == 0) || (last2 - h >= SAME_D));
+                    if (is_floor) {
+                        all_z[f2] = h;
+                        all_room[f2] = room;
+                        f2 += 1;
+                        last2 = h;
+                    }
+                    bool zero_depth = (depth2 == 0);
+                    if (step == 0 && zero_depth) ceiling2 = h;
+                    depth2 += step;
+                    if (depth2 < 0) depth2 = 0;
+                    if (step < 0 && depth2 == 0) ceiling2 = h;
+                }
+                select_chosen_layers(
+                    px_area, py_area, all_z, all_room, f2,
+                    w_lo_x, w_hi_x, w_lo_y, w_hi_y, w_z0, w_z1, w_z2, w_z3,
+                    w_bin_off, w_bin_ids, w_gx0, w_gy0, w_inv_bin, w_nbx, w_nby, n_walked,
+                    out_floors, out_free, g_ray
+                );
+            } else {
+                for (int slot = 0; slot < LAYERS; ++slot) {
+                    int src = LAYERS - 1 - slot;
+                    out_floors[g_ray * LAYERS + slot] = (float)kept_z[src];
+                    out_free[g_ray * LAYERS + slot] = (float)kept_room[src];
+                }
+                patch_flags[g_ray] = 1;
+                atomicAdd(d_patch_count, 1);
+            }
+        } else {
+            for (int slot = 0; slot < found; ++slot) {
+                int src = found - 1 - slot;
+                out_floors[g_ray * LAYERS + slot] = (float)kept_z[src];
+                out_free[g_ray * LAYERS + slot] = (float)kept_room[src];
+            }
         }
     }
 
@@ -2890,7 +3139,7 @@ class _CudaRuntime:
             return self._ptx
         arch = f"compute_{self.cc_major}{self.cc_minor}"
         nv_ver = f"{self.nvrtc_version[0]}.{self.nvrtc_version[1]}"
-        digest = hashlib.sha256(f"{arch}|{nv_ver}|v1|{_CUDA_SOURCE}".encode()).hexdigest()
+        digest = hashlib.sha256(f"{arch}|{nv_ver}|v2|{_CUDA_SOURCE}".encode()).hexdigest()
         cache_path = _cache_dir() / f"hull_links_{arch}_{digest[:24]}.ptx"
         if cache_path.is_file():
             try:
@@ -2907,7 +3156,7 @@ class _CudaRuntime:
             "nvrtcCreateProgram",
         )
         try:
-            opts = [f"--gpu-architecture={arch}".encode("ascii"), b"--std=c++17"]
+            opts = [f"--gpu-architecture={arch}".encode("ascii"), b"--std=c++17", b"--fmad=false"]
             c_opts = (ctypes.c_char_p * len(opts))(*opts)
             err = self._nvrtc.nvrtcCompileProgram(prog, len(opts), c_opts)
             if err != 0:
@@ -3305,6 +3554,123 @@ class _CudaMeshCache:
     open_low: DeviceBuffer | None
     open_high: DeviceBuffer | None
     open_mask: DeviceBuffer | None
+    # Walked nav areas + 2D spatial bin grid for GPU-native `_chosen` / `_area_distance` when `found > LAYERS`
+    n_walked: int
+    w_lo_x: DeviceBuffer | None
+    w_hi_x: DeviceBuffer | None
+    w_lo_y: DeviceBuffer | None
+    w_hi_y: DeviceBuffer | None
+    w_z0: DeviceBuffer | None
+    w_z1: DeviceBuffer | None
+    w_z2: DeviceBuffer | None
+    w_z3: DeviceBuffer | None
+    w_bin_off: DeviceBuffer | None
+    w_bin_ids: DeviceBuffer | None
+    w_gx0: float
+    w_gy0: float
+    w_inv_bin: float
+    w_nbx: int
+    w_nby: int
+
+
+def _build_walked_bins_2d(
+    lo_x: npt.NDArray[np.float64],
+    hi_x: npt.NDArray[np.float64],
+    lo_y: npt.NDArray[np.float64],
+    hi_y: npt.NDArray[np.float64],
+) -> tuple[npt.NDArray[np.int32], npt.NDArray[np.int32], float, float, float, int, int]:
+    """Build a padded 2D CSR spatial bin grid over walked nav area AABBs (`pad = HULL_HALF_WIDTH + PAD`)."""
+    n = len(lo_x)
+    pad = 81.0 + 1e-6
+    lx, hx = lo_x - pad, hi_x + pad
+    ly, hy = lo_y - pad, hi_y + pad
+    bsize = 64.0
+    gx0 = float(np.floor(lx.min() / bsize) * bsize)
+    gy0 = float(np.floor(ly.min() / bsize) * bsize)
+    gx1 = float(np.ceil(hx.max() / bsize) * bsize)
+    gy1 = float(np.ceil(hy.max() / bsize) * bsize)
+    nbx = max(1, int(np.ceil((gx1 - gx0) / bsize)) + 1)
+    nby = max(1, int(np.ceil((gy1 - gy0) / bsize)) + 1)
+    while nbx * nby > 65_536:
+        bsize *= 2.0
+        nbx = max(1, int(np.ceil((gx1 - gx0) / bsize)) + 1)
+        nby = max(1, int(np.ceil((gy1 - gy0) / bsize)) + 1)
+    inv_b = 1.0 / bsize
+    bx0 = np.clip(np.floor((lx - gx0) * inv_b).astype(np.int32), 0, nbx - 1)
+    bx1 = np.clip(np.floor((hx - gx0) * inv_b).astype(np.int32), 0, nbx - 1)
+    by0 = np.clip(np.floor((ly - gy0) * inv_b).astype(np.int32), 0, nby - 1)
+    by1 = np.clip(np.floor((hy - gy0) * inv_b).astype(np.int32), 0, nby - 1)
+    sx, sy = bx1 - bx0 + 1, by1 - by0 + 1
+    cnt = sx.astype(np.int64) * sy.astype(np.int64)
+    total = int(cnt.sum())
+    if total == 0:
+        return np.zeros(nbx * nby + 1, dtype=np.int32), np.zeros(0, dtype=np.int32), gx0, gy0, inv_b, nbx, nby
+    owner = np.repeat(np.arange(n, dtype=np.int32), cnt)
+    starts = np.empty(n, dtype=np.int64)
+    starts[0] = 0
+    if n > 1:
+        np.cumsum(cnt[:-1], out=starts[1:])
+    local = np.arange(total, dtype=np.int64) - np.repeat(starts, cnt)
+    dx, dy = np.divmod(local, sy[owner])
+    b_idx = (bx0[owner] + dx.astype(np.int32)) * nby + (by0[owner] + dy.astype(np.int32))
+    order = np.argsort(b_idx, kind="quicksort")
+    bin_ids = np.ascontiguousarray(owner[order], dtype=np.int32)
+    counts = np.bincount(b_idx, minlength=nbx * nby).astype(np.int32, copy=False)
+    bin_off = np.empty(nbx * nby + 1, dtype=np.int32)
+    bin_off[0] = 0
+    np.cumsum(counts, out=bin_off[1:])
+    return bin_off, bin_ids, gx0, gy0, inv_b, nbx, nby
+
+
+def _upload_walked_grid(
+    rt: _CudaRuntime,
+    ctx_id: int,
+    walked: npt.NDArray[np.float64] | None,
+) -> tuple[
+    int,
+    DeviceBuffer | None,
+    DeviceBuffer | None,
+    DeviceBuffer | None,
+    DeviceBuffer | None,
+    DeviceBuffer | None,
+    DeviceBuffer | None,
+    DeviceBuffer | None,
+    DeviceBuffer | None,
+    DeviceBuffer | None,
+    DeviceBuffer | None,
+    float,
+    float,
+    float,
+    int,
+    int,
+]:
+    """Pack walked nav area corners and a padded 2D CSR spatial bin grid into VRAM."""
+    if walked is None or len(walked) == 0:
+        return 0, None, None, None, None, None, None, None, None, None, None, 0.0, 0.0, 1.0, 0, 0
+    corners = np.asarray(walked, dtype=np.float64).reshape(-1, 4, 3)
+    lo_x = np.ascontiguousarray(corners[:, :, 0].min(axis=1), dtype=np.float64)
+    hi_x = np.ascontiguousarray(corners[:, :, 0].max(axis=1), dtype=np.float64)
+    lo_y = np.ascontiguousarray(corners[:, :, 1].min(axis=1), dtype=np.float64)
+    hi_y = np.ascontiguousarray(corners[:, :, 1].max(axis=1), dtype=np.float64)
+    bin_off, bin_ids, gx0, gy0, inv_b, nbx, nby = _build_walked_bins_2d(lo_x, hi_x, lo_y, hi_y)
+    return (
+        len(corners),
+        rt.upload(ctx_id, lo_x),
+        rt.upload(ctx_id, hi_x),
+        rt.upload(ctx_id, lo_y),
+        rt.upload(ctx_id, hi_y),
+        rt.upload(ctx_id, np.ascontiguousarray(corners[:, 0, 2], dtype=np.float64)),
+        rt.upload(ctx_id, np.ascontiguousarray(corners[:, 1, 2], dtype=np.float64)),
+        rt.upload(ctx_id, np.ascontiguousarray(corners[:, 2, 2], dtype=np.float64)),
+        rt.upload(ctx_id, np.ascontiguousarray(corners[:, 3, 2], dtype=np.float64)),
+        rt.upload(ctx_id, bin_off),
+        rt.upload(ctx_id, bin_ids),
+        gx0,
+        gy0,
+        inv_b,
+        nbx,
+        nby,
+    )
 
 
 def _pack_openings_csr(
@@ -3376,7 +3742,10 @@ def _upload_non_wall_tris(
 
 
 def _get_mesh_cache(rt: _CudaRuntime, ctx_id: int, triangles: MeshTriangles, cell: float) -> _CudaMeshCache:
-    key = ("cuda_mesh_cache", float(cell))
+    openings_id = 0 if (triangles.mesh is None or triangles.mesh.openings is None) else id(triangles.mesh.openings)
+    walked_arr = None if triangles.mesh is None else triangles.mesh.walked
+    walked_id = 0 if walked_arr is None else id(walked_arr)
+    key = ("cuda_mesh_cache", float(cell), openings_id, walked_id)
     cached = triangles._field_cache.get(key)
     if cached is not None:
         return cached
@@ -3424,6 +3793,25 @@ def _get_mesh_cache(rt: _CudaRuntime, ctx_id: int, triangles: MeshTriangles, cel
             d_open_high = rt.upload(ctx_id, o_high)
             d_open_mask = rt.upload(ctx_id, o_mask)
 
+    (
+        n_walked,
+        d_w_lo_x,
+        d_w_hi_x,
+        d_w_lo_y,
+        d_w_hi_y,
+        d_w_z0,
+        d_w_z1,
+        d_w_z2,
+        d_w_z3,
+        d_w_bin_off,
+        d_w_bin_ids,
+        w_gx0,
+        w_gy0,
+        w_inv_bin,
+        w_nbx,
+        w_nby,
+    ) = _upload_walked_grid(rt, ctx_id, walked_arr)
+
     rt.sync(ctx_id)
     cache = _CudaMeshCache(
         cell=float(cell),
@@ -3451,6 +3839,22 @@ def _get_mesh_cache(rt: _CudaRuntime, ctx_id: int, triangles: MeshTriangles, cel
         open_low=d_open_low,
         open_high=d_open_high,
         open_mask=d_open_mask,
+        n_walked=n_walked,
+        w_lo_x=d_w_lo_x,
+        w_hi_x=d_w_hi_x,
+        w_lo_y=d_w_lo_y,
+        w_hi_y=d_w_hi_y,
+        w_z0=d_w_z0,
+        w_z1=d_w_z1,
+        w_z2=d_w_z2,
+        w_z3=d_w_z3,
+        w_bin_off=d_w_bin_off,
+        w_bin_ids=d_w_bin_ids,
+        w_gx0=w_gx0,
+        w_gy0=w_gy0,
+        w_inv_bin=w_inv_bin,
+        w_nbx=w_nbx,
+        w_nby=w_nby,
     )
     triangles._field_cache[key] = cache
     return cache
@@ -4570,8 +4974,6 @@ def _build_grids_batch_cuda(
     rt.zero(ctx_id, d_patch_flags)
     d_patch_count = rt.alloc(4)
     rt.zero(ctx_id, d_patch_count)
-    walked_arr = None if triangles.mesh is None else triangles.mesh.walked
-    has_walked = 1 if (walked_arr is not None and len(walked_arr) > 0) else 0
     rt.launch(
         ctx_id,
         "scan_layers_kernel",
@@ -4590,12 +4992,27 @@ def _build_grids_batch_cuda(
         cache.open_high,
         cache.open_mask,
         cache.n_open_cells,
+        cache.w_lo_x,
+        cache.w_hi_x,
+        cache.w_lo_y,
+        cache.w_hi_y,
+        cache.w_z0,
+        cache.w_z1,
+        cache.w_z2,
+        cache.w_z3,
+        cache.w_bin_off,
+        cache.w_bin_ids,
+        float(cache.w_gx0),
+        float(cache.w_gy0),
+        float(cache.w_inv_bin),
+        cache.w_nbx,
+        cache.w_nby,
+        cache.n_walked,
         bc.d_origins,
         bc.d_nys,
         bc.d_cell_offsets,
         n_boxes,
         float(cell),
-        has_walked,
         d_floors,
         d_free,
         d_patch_flags,
