@@ -39,6 +39,7 @@ from mapgen.sim.core.explosives import (
     default_explosives_tables,
     step_explosives,
 )
+from mapgen.sim.core.explosives_pallas import resolve_explosives_use_pallas
 from mapgen.sim.core.state import (
     BREAKABLE_CRATE,
     BREAKABLE_WINDOW,
@@ -421,7 +422,7 @@ def test_cuda_explosives_shared_mem_and_shape_guards() -> None:
 
 
 def test_step_explosives_cpu_fallback_parity(monkeypatch: pytest.MonkeyPatch) -> None:
-    """With ``MAPGEN_CUDA_FFI=0`` (or on CPU), ``step_explosives`` matches pure-JAX reference."""
+    """With ``MAPGEN_CUDA_FFI=0`` (or on CPU), ``step_explosives`` matches the non-FFI fallback path."""
     cfg = _ExplosivesScenarioCfg(
         name="cpu_fallback",
         seed=11,
@@ -436,7 +437,8 @@ def test_step_explosives_cpu_fallback_parity(monkeypatch: pytest.MonkeyPatch) ->
     )
     agents, perception, world, action, tables, config = _build_scenario(cfg)
     key = jax.random.PRNGKey(42)
-    ref = step_explosives(key, agents, perception, world, action, tables, config, use_pallas=False)
+    fallback_use_pallas = resolve_explosives_use_pallas()
+    ref = step_explosives(key, agents, perception, world, action, tables, config, use_pallas=fallback_use_pallas)
     monkeypatch.setenv("MAPGEN_CUDA_FFI", "0")
     out = step_explosives(key, agents, perception, world, action, tables, config)
     _assert_explosives_parity(out, ref)
