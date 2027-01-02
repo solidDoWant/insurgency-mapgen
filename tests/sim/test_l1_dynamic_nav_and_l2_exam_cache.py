@@ -424,19 +424,19 @@ def test_l2_exam_no_order_baseline_cache_hit_and_invalidation(
     l2_pol = load_core_policy(l2_res.checkpoint_path)
     l2_pol_pass2 = _perturb_first_leaf(l2_pol, 0.25)
 
-    real_eval_on_map = exams_eval_mod.evaluate_level2_commander_on_map
+    real_dispatch_on_map = exams_eval_mod._dispatch_l2_commander_on_map
     no_order_calls = 0
     order_calls = 0
 
-    def _counting_eval_on_map(*args: Any, **kwargs: Any) -> CoreExamMetrics:
+    def _counting_dispatch_on_map(*args: Any, **kwargs: Any) -> Any:
         nonlocal no_order_calls, order_calls
         if kwargs.get("disable_l2_orders", False):
             no_order_calls += 1
         else:
             order_calls += 1
-        return real_eval_on_map(*args, **kwargs)
+        return real_dispatch_on_map(*args, **kwargs)
 
-    monkeypatch.setattr(exams_eval_mod, "evaluate_level2_commander_on_map", _counting_eval_on_map)
+    monkeypatch.setattr(exams_eval_mod, "_dispatch_l2_commander_on_map", _counting_dispatch_on_map)
 
     exam_cfg = CoreExamConfig(episodes_per_map=2, max_ticks=8, seed=42)
     cache = L2NoOrderBaselineCache()

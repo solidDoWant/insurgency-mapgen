@@ -382,7 +382,12 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
     from mapgen.sim.core.adapters import DenseRewardShaping
     from mapgen.sim.core.exams_eval import L2NoOrderBaselineCache, evaluate_level2_commander_exam
     from mapgen.sim.core.exams_metrics import CoreExamConfig
-    from mapgen.sim.core.map_bridge import compute_common_map_pad_target
+    from mapgen.sim.core.map_bridge import (
+        CommonMapPadTarget,
+        MapSpec,
+        compute_common_map_pad_target,
+        stage_map_spec_for_device,
+    )
     from mapgen.sim.core.train_runner import (
         PfspDefenderPool,
         StagedEnvParamsCache,
@@ -427,6 +432,26 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
         capture_respawns=bool(args.reinforcement_waves),
         attacker_frag_stock_max=int(args.attacker_frag_stock_max),
     )
+    has_real_exam_specs = bool(exam_specs) and all(isinstance(spec, MapSpec) for spec in exam_specs)
+    base_exam_pad_target = (
+        compute_common_map_pad_target(exam_specs, unify_rules=True)
+        if has_real_exam_specs and len(exam_specs) > 1
+        else None
+    )
+    base_staged_exam_specs = (
+        [stage_map_spec_for_device(spec, base_exam_pad_target) for spec in exam_specs]
+        if has_real_exam_specs
+        else list(exam_specs)
+    )
+    staged_exam_by_ca: dict[bool, tuple[list[MapSpec], CommonMapPadTarget | None]] = {}
+    for ca_flag in {bool(flag) for flag in plan["counterattack_disable_schedule"]}:
+        ca_specs = with_counterattack_disable(base_staged_exam_specs, ca_flag)
+        ca_pad_target = (
+            compute_common_map_pad_target(ca_specs, unify_rules=True)
+            if has_real_exam_specs and len(ca_specs) > 1
+            else None
+        )
+        staged_exam_by_ca[ca_flag] = (ca_specs, ca_pad_target)
 
     exam_cfg = CoreExamConfig(episodes_per_map=args.exam_episodes, max_ticks=args.exam_max_ticks, seed=42)
     baseline_cache = ExamBaselineCache(baseline_cache_path)
@@ -464,7 +489,7 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
             pass_chunk_len: int | None = plan["staged_bptt_chunk_schedule"][pass_idx]
             pass_ca_disable = bool(plan["counterattack_disable_schedule"][pass_idx])
             pass_fit_specs = with_counterattack_disable(fit_specs, pass_ca_disable)
-            pass_exam_specs = with_counterattack_disable(exam_specs, pass_ca_disable)
+            pass_exam_specs, pass_exam_pad_target = staged_exam_by_ca[pass_ca_disable]
             cfg = build_core_train_config(
                 iterations=args.iterations_per_pass,
                 batch_size=args.batch_size,
@@ -541,9 +566,6 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
             latest_dir = checkpoints_dir / LATEST_CHECKPOINT_NAME
             resume_from = latest_dir
             pass_l2_policy = try_load_core_policy(latest_dir)
-            pass_exam_pad_target = (
-                compute_common_map_pad_target(pass_exam_specs, unify_rules=True) if len(pass_exam_specs) > 1 else None
-            )
 
             l2_metrics = evaluate_level2_commander_exam(
                 pass_l2_policy if pass_l2_policy is not None else latest_dir,
@@ -554,11 +576,13 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
                 min_defenders=hp["min_defenders"],
                 max_defenders=hp["max_defenders"],
                 no_order_baseline_cache=l2_no_order_cache,
+                pad_target=pass_exam_pad_target,
             )
             baselines = baseline_cache.get_or_compute_team_baselines(
                 pass_exam_specs,
                 cfg=exam_cfg,
                 control_full_team=True,
+                pad_target=pass_exam_pad_target,
             )
             eval_entry = _build_l2_exam_entry(result.steps_completed, l2_metrics, baselines, exam_cfg)
             _sync_dashboard_exams(out_dir, eval_entry, extra_dashboard_dirs=args.dashboard_dir)

@@ -8,6 +8,7 @@ from __future__ import annotations
 import functools
 import hashlib
 import json
+from collections import OrderedDict
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass, fields, replace
 from pathlib import Path
@@ -150,9 +151,11 @@ from mapgen.sim.rl_dist import (
     tanh_gaussian_sample,
 )
 from mapgen.sim.rl_norm import ObsMinStd, RunningStats, obs_min_std_from_meta
+from mapgen.sim.rl_ppo import cast_bf16
 from mapgen.sim.rl_rnn import fused_gru_step
 from mapgen.sim.rl_trainer_core import (
     ActorCriticParams,
+    cast_params_for_bf16_forward,
     encode_actor_critic_obs,
     mup_readout_scale,
     normalize_actor_critic_obs,
@@ -478,8 +481,10 @@ def _eval_policy_step(
     deterministic: bool = True,
     key: PRNGKey | None = None,
     categorical_masks: tuple[jax.Array | None, ...] = (),
+    use_bf16: bool | None = None,
 ) -> tuple[jax.Array, jax.Array]:
     """Run one deterministic or sampled forward step of a frozen policy with ``stop_gradient``."""
+    bf16 = (jax.default_backend() != "cpu") if use_bf16 is None else bool(use_bf16)
     p = jax.lax.stop_gradient(params)
     norm_stats = jax.lax.stop_gradient(obs_norm)
     flat_obs = _align_lower_obs(
@@ -500,9 +505,17 @@ def _eval_policy_step(
         enemy_slot_dim=p_meta.enemy_slot_dim,
         enemy_set_start=p_meta.enemy_set_start,
     )
+    if bf16:
+        fwd_params = cast_params_for_bf16_forward(p)
+        enc_in = cast_bf16(normed)
+        h_in = hidden_b.astype(jnp.bfloat16)
+    else:
+        fwd_params = p
+        enc_in = normed
+        h_in = hidden_b.astype(jnp.float32)
     enc = encode_actor_critic_obs(
-        p,
-        normed,
+        fwd_params,
+        enc_in,
         enemy_set_k=p_meta.enemy_set_k,
         enemy_slot_dim=p_meta.enemy_slot_dim,
         enemy_set_start=p_meta.enemy_set_start,
@@ -511,16 +524,17 @@ def _eval_policy_step(
         scale_enemy_slot_features=p_meta.scale_enemy_slot_features,
         use_enemy_ste_top1=p_meta.use_enemy_ste_top1,
     )
-    next_hidden, feat = fused_gru_step(p.gru, hidden_b, enc, done_b)
-    pi_proj = feat @ p.pi_w
+    next_hidden_raw, feat = fused_gru_step(fwd_params.gru, h_in, enc, done_b)
+    next_hidden = next_hidden_raw.astype(jnp.float32)
+    pi_proj = feat.astype(fwd_params.pi_w.dtype) @ fwd_params.pi_w
     if p_meta.mup_base_width is not None:
         pi_proj = pi_proj * jnp.asarray(
             mup_readout_scale(p_meta.hidden_dim, p_meta.mup_base_width),
             dtype=pi_proj.dtype,
         )
-    pi_raw = (pi_proj + p.pi_b).astype(jnp.float32)
+    pi_raw = (pi_proj + fwd_params.pi_b).astype(jnp.float32)
     if p_meta.action_dist == "hybrid_bernoulli":
-        if deterministic or key is None or p.pi_log_std is None:
+        if deterministic or key is None or fwd_params.pi_log_std is None:
             act = hybrid_bernoulli_mode(
                 pi_raw,
                 p_meta.binary_action_indices,
@@ -531,7 +545,7 @@ def _eval_policy_step(
             act, _, _ = hybrid_bernoulli_sample_with_raw(
                 key,
                 pi_raw,
-                p.pi_log_std.astype(jnp.float32),
+                fwd_params.pi_log_std.astype(jnp.float32),
                 p_meta.binary_action_indices,
                 categorical_slices=p_meta.categorical_action_slices,
                 categorical_masks=categorical_masks,
@@ -544,17 +558,17 @@ def _eval_policy_step(
             act = jnp.float32(2.0) * (alpha / (alpha + beta)) - jnp.float32(1.0)
         else:
             act = jnp.float32(2.0) * beta_sample(key, alpha, beta) - jnp.float32(1.0)
-    elif deterministic or key is None or p.pi_log_std is None:
+    elif deterministic or key is None or fwd_params.pi_log_std is None:
         act = tanh_gaussian_mode(pi_raw)
     else:
-        ls = jnp.broadcast_to(p.pi_log_std.astype(jnp.float32), pi_raw.shape)
+        ls = jnp.broadcast_to(fwd_params.pi_log_std.astype(jnp.float32), pi_raw.shape)
         act, _ = tanh_gaussian_sample(key, pi_raw, ls)
     flat_cap = flat_action_dim_for_layout(p_meta.action_layout_version)
     if clip_to_flat and int(act.shape[-1]) > flat_cap:
         act = act[..., :flat_cap]
     return (
         jax.lax.stop_gradient(act.astype(jnp.float32)),
-        jax.lax.stop_gradient(next_hidden.astype(jnp.float32)),
+        jax.lax.stop_gradient(next_hidden),
     )
 
 
@@ -2504,7 +2518,7 @@ def _eval_l2_exam_rollout_jit(
     )
 
 
-def evaluate_level2_commander_on_map(
+def _dispatch_l2_commander_on_map(
     map_spec: MapSpec,
     l2_policy: LoadedCorePolicy,
     *,
@@ -2517,8 +2531,8 @@ def evaluate_level2_commander_on_map(
     disable_l2_orders: bool = False,
     min_order_hold_ticks: int | None = None,
     pad_target: CommonMapPadTarget | None = None,
-) -> CoreExamMetrics:
-    """Evaluate a Level-2 Team Commander policy over the full L2 -> (L1 ->) L0 stack on one ``MapSpec``."""
+) -> _ExamBatchOut:
+    """Enqueue one Level-2 Team Commander exam rollout asynchronously on device without blocking on D2H."""
     _validate_defender_range(min_defenders, max_defenders)
     _validate_commander_lower_policies(
         map_spec.config.caps,
@@ -2555,7 +2569,7 @@ def evaluate_level2_commander_on_map(
     key = jax.random.PRNGKey(int(cfg.seed))
     staged_spec = stage_map_spec_for_device(map_spec, pad_target)
     try:
-        batch_out = _eval_l2_exam_rollout_jit(
+        return _eval_l2_exam_rollout_jit(
             key,
             staged_spec.tables,
             l2_policy.params,
@@ -2579,29 +2593,79 @@ def evaluate_level2_commander_on_map(
             l1_meta=l1_meta,
             l0_meta=l0_meta,
         )
-        return _metrics_from_batch_out(batch_out, cfg.episodes_per_map)
     finally:
         del staged_spec
 
 
+def evaluate_level2_commander_on_map(
+    map_spec: MapSpec,
+    l2_policy: LoadedCorePolicy,
+    *,
+    cfg: CoreExamConfig = DEFAULT_EXAM_CONFIG,
+    l1_policy: LoadedCorePolicy | None = None,
+    l0_policy: LoadedCorePolicy | None = None,
+    controlled_agent: int = 0,
+    min_defenders: int | None = None,
+    max_defenders: int | None = None,
+    disable_l2_orders: bool = False,
+    min_order_hold_ticks: int | None = None,
+    pad_target: CommonMapPadTarget | None = None,
+) -> CoreExamMetrics:
+    """Evaluate a Level-2 Team Commander policy over the full L2 -> (L1 ->) L0 stack on one ``MapSpec``."""
+    batch_out = _dispatch_l2_commander_on_map(
+        map_spec,
+        l2_policy,
+        cfg=cfg,
+        l1_policy=l1_policy,
+        l0_policy=l0_policy,
+        controlled_agent=controlled_agent,
+        min_defenders=min_defenders,
+        max_defenders=max_defenders,
+        disable_l2_orders=disable_l2_orders,
+        min_order_hold_ticks=min_order_hold_ticks,
+        pad_target=pad_target,
+    )
+    return _metrics_from_batch_out(batch_out, cfg.episodes_per_map)
+
+
+_POLICY_DIGEST_CACHE_MAX_SIZE: Final[int] = 16
+_POLICY_DIGEST_CACHE: OrderedDict[int, tuple[LoadedCorePolicy, bytes, str]] = OrderedDict()
+
+
 def _hash_policy_for_cache(policy: LoadedCorePolicy | None) -> str | None:
-    """Compute a deterministic SHA-256 digest of a resolved :class:`LoadedCorePolicy`."""
+    """Compute a deterministic SHA-256 digest of a resolved :class:`LoadedCorePolicy`.
+
+    Memoized by object identity (bounded LRU) so repeated cache key lookups for frozen
+    ``l0_policy`` / ``l1_policy`` skip redundant D2H ``jax.device_get`` transfers.
+    """
     if policy is None:
         return None
-    hasher = hashlib.sha256()
     meta_bytes = json.dumps(policy.meta, sort_keys=True, separators=(",", ":"), default=str).encode("utf-8")
+    cache_id = id(policy)
+    cached = _POLICY_DIGEST_CACHE.get(cache_id)
+    if cached is not None and cached[0] is policy and cached[1] == meta_bytes:
+        _POLICY_DIGEST_CACHE.move_to_end(cache_id)
+        return cached[2]
+
+    hasher = hashlib.sha256()
     hasher.update(meta_bytes)
-    for label, tree in (("params", policy.params), ("obs_norm", policy.obs_norm)):
+    host_params, host_obs_norm = jax.device_get((policy.params, policy.obs_norm))
+    for label, tree in (("params", host_params), ("obs_norm", host_obs_norm)):
         hasher.update(label.encode("utf-8"))
         for path, leaf in jax.tree_util.tree_leaves_with_path(tree):
             hasher.update(jax.tree_util.keystr(path).encode("utf-8"))
             if isinstance(leaf, (jax.Array, np.ndarray)):
-                arr = np.ascontiguousarray(np.asarray(jax.device_get(leaf)))
+                arr = np.ascontiguousarray(np.asarray(leaf))
                 hasher.update(f"{arr.dtype}:{arr.shape}".encode())
                 hasher.update(memoryview(arr))
             else:
                 hasher.update(repr(leaf).encode("utf-8"))
-    return hasher.hexdigest()
+    digest = hasher.hexdigest()
+    _POLICY_DIGEST_CACHE[cache_id] = (policy, meta_bytes, digest)
+    _POLICY_DIGEST_CACHE.move_to_end(cache_id)
+    while len(_POLICY_DIGEST_CACHE) > _POLICY_DIGEST_CACHE_MAX_SIZE:
+        _POLICY_DIGEST_CACHE.popitem(last=False)
+    return digest
 
 
 def _hash_map_spec_for_cache(spec: MapSpec) -> dict[str, Any]:
@@ -2746,6 +2810,7 @@ def evaluate_level2_commander_exam(
     include_no_order_comparison: bool = True,
     min_order_hold_ticks: int | None = None,
     no_order_baseline_cache: L2NoOrderBaselineCache | None = None,
+    pad_target: CommonMapPadTarget | None = None,
 ) -> CoreExamMetrics:
     """Run a pure-JAX held-out Level-2 Team Commander exam across ``map_specs`` and aggregate metrics.
 
@@ -2762,7 +2827,11 @@ def evaluate_level2_commander_exam(
     resolved_l1 = load_core_policy(l1_policy) if isinstance(l1_policy, Path) else l1_policy
     resolved_l0 = load_core_policy(l0_policy) if isinstance(l0_policy, Path) else l0_policy
 
-    pad_target = compute_common_map_pad_target(map_specs, unify_rules=True) if len(map_specs) > 1 else None
+    resolved_pad_target = (
+        pad_target
+        if pad_target is not None
+        else (compute_common_map_pad_target(map_specs, unify_rules=True) if len(map_specs) > 1 else None)
+    )
     map_cfgs = [
         CoreExamConfig(
             episodes_per_map=cfg.episodes_per_map,
@@ -2776,8 +2845,23 @@ def evaluate_level2_commander_exam(
         )
         for idx in range(len(map_specs))
     ]
-    per_map = [
-        evaluate_level2_commander_on_map(
+
+    no_order_cache_key: str | None = None
+    cached_no_order: CoreExamMetrics | None = None
+    if include_no_order_comparison and no_order_baseline_cache is not None:
+        no_order_cache_key = no_order_baseline_cache.make_key(
+            map_specs,
+            cfg=cfg,
+            l1_policy=resolved_l1,
+            l0_policy=resolved_l0,
+            controlled_agent=controlled_agent,
+            min_defenders=min_defenders,
+            max_defenders=max_defenders,
+        )
+        cached_no_order = no_order_baseline_cache.get(no_order_cache_key)
+
+    order_device_outs = [
+        _dispatch_l2_commander_on_map(
             map_spec,
             resolved_l2,
             cfg=map_cfg,
@@ -2788,17 +2872,25 @@ def evaluate_level2_commander_exam(
             max_defenders=max_defenders,
             disable_l2_orders=False,
             min_order_hold_ticks=min_order_hold_ticks,
-            pad_target=pad_target,
+            pad_target=resolved_pad_target,
         )
         for map_spec, map_cfg in zip(map_specs, map_cfgs, strict=True)
     ]
-    agg = _aggregate_exam_metrics(per_map)
-    if not include_no_order_comparison:
-        return agg
 
-    def _compute_no_order() -> CoreExamMetrics:
-        per_map_no_order = [
-            evaluate_level2_commander_on_map(
+    if not include_no_order_comparison:
+        order_host_outs: list[_ExamBatchOut] = jax.device_get(order_device_outs)
+        per_map = [_metrics_from_batch_out(host_out, cfg.episodes_per_map) for host_out in order_host_outs]
+        return _aggregate_exam_metrics(per_map)
+
+    if cached_no_order is not None:
+        order_host_outs = jax.device_get(order_device_outs)
+        agg = _aggregate_exam_metrics(
+            [_metrics_from_batch_out(host_out, cfg.episodes_per_map) for host_out in order_host_outs]
+        )
+        no_order_agg = cached_no_order
+    else:
+        no_order_device_outs = [
+            _dispatch_l2_commander_on_map(
                 map_spec,
                 resolved_l2,
                 cfg=map_cfg,
@@ -2809,25 +2901,20 @@ def evaluate_level2_commander_exam(
                 max_defenders=max_defenders,
                 disable_l2_orders=True,
                 min_order_hold_ticks=min_order_hold_ticks,
-                pad_target=pad_target,
+                pad_target=resolved_pad_target,
             )
             for map_spec, map_cfg in zip(map_specs, map_cfgs, strict=True)
         ]
-        return _aggregate_exam_metrics(per_map_no_order)
-
-    if no_order_baseline_cache is not None:
-        no_order_agg = no_order_baseline_cache.get_or_compute(
-            map_specs,
-            cfg=cfg,
-            l1_policy=resolved_l1,
-            l0_policy=resolved_l0,
-            compute_fn=_compute_no_order,
-            controlled_agent=controlled_agent,
-            min_defenders=min_defenders,
-            max_defenders=max_defenders,
+        order_host_outs, no_order_host_outs = jax.device_get((order_device_outs, no_order_device_outs))
+        agg = _aggregate_exam_metrics(
+            [_metrics_from_batch_out(host_out, cfg.episodes_per_map) for host_out in order_host_outs]
         )
-    else:
-        no_order_agg = _compute_no_order()
+        no_order_agg = _aggregate_exam_metrics(
+            [_metrics_from_batch_out(host_out, cfg.episodes_per_map) for host_out in no_order_host_outs]
+        )
+        if no_order_baseline_cache is not None and no_order_cache_key is not None:
+            no_order_baseline_cache.put(no_order_cache_key, no_order_agg)
+
     return replace(
         agg,
         no_order_win_rate=float(no_order_agg.win_rate),
@@ -3306,18 +3393,26 @@ def _eval_l1_obedience_rollout_jit(
             & (next_state.tick > jnp.int32(0))
             & ((next_state.tick % safe_renew_ticks) == jnp.int32(0))
         )
-        fresh_orders = _sample_balanced_exam_l2_orders(renew_key, next_state, tables)
-        next_orders = _select_lane_mask(renew, fresh_orders, carry.active_orders)
-        added_leave_win = jnp.where(
-            renew,
-            jnp.sum(
-                (ctrl_mask & next_state.agents.alive & (fresh_orders.goal_kind == jnp.int8(GOAL_LEAVE))).astype(
-                    jnp.float32
+
+        def _do_renew(_: None) -> tuple[BotOrder, jax.Array]:
+            fresh_orders = _sample_balanced_exam_l2_orders(renew_key, next_state, tables)
+            updated_orders = _select_lane_mask(renew, fresh_orders, carry.active_orders)
+            added = jnp.where(
+                renew,
+                jnp.sum(
+                    (ctrl_mask & next_state.agents.alive & (fresh_orders.goal_kind == jnp.int8(GOAL_LEAVE))).astype(
+                        jnp.float32
+                    ),
+                    axis=-1,
                 ),
-                axis=-1,
-            ),
-            jnp.float32(0.0),
-        )
+                jnp.float32(0.0),
+            )
+            return updated_orders, added
+
+        def _skip_renew(_: None) -> tuple[BotOrder, jax.Array]:
+            return carry.active_orders, jnp.zeros((episodes_per_map,), dtype=jnp.float32)
+
+        next_orders, added_leave_win = jax.lax.cond(jnp.any(renew), _do_renew, _skip_renew, operand=None)
 
         next_carry = _L1ObedienceCarry(
             state=next_state,
@@ -3350,7 +3445,7 @@ def _eval_l1_obedience_rollout_jit(
     )
 
 
-def evaluate_l1_obedience_on_map(
+def _dispatch_l1_obedience_on_map(
     map_spec: MapSpec,
     l1_policy: LoadedCorePolicy,
     *,
@@ -3364,8 +3459,8 @@ def evaluate_l1_obedience_on_map(
     seed: int = 42,
     deterministic: bool = True,
     pad_target: CommonMapPadTarget | None = None,
-) -> L1ObedienceMetrics:
-    """Evaluate L1 obedience to synthetic L2 ``BotOrder``s on one ``MapSpec``."""
+) -> tuple[_L1ObedienceBatchOut, int]:
+    """Enqueue one L1 obedience rollout asynchronously on device without blocking on D2H."""
     _validate_controlled_agent(controlled_agent, map_spec.config.caps.agents)
     resolved_ep = cfg.episodes_per_map if cfg is not None else int(episodes_per_map)
     resolved_ticks = cfg.max_ticks if cfg is not None else int(max_ticks)
@@ -3395,9 +3490,17 @@ def evaluate_l1_obedience_on_map(
             l1_meta=l1_meta,
             l0_meta=l0_meta,
         )
-        host_out: _L1ObedienceBatchOut = jax.device_get(batch_out)
+        return batch_out, resolved_ep
     finally:
         del staged_spec
+
+
+def _l1_obedience_metrics_from_host_out(
+    host_out: _L1ObedienceBatchOut,
+    *,
+    episodes: int,
+) -> L1ObedienceMetrics:
+    """Summarize one host-transferred ``_L1ObedienceBatchOut`` into :class:`L1ObedienceMetrics`."""
     angle_hist = np.asarray(host_out.target_angle_hist, dtype=np.int32)
     hold_within = float(np.sum(np.asarray(host_out.hold_within_ticks, dtype=np.float32)))
     hold_alive = float(np.sum(np.asarray(host_out.hold_alive_ticks, dtype=np.float32)))
@@ -3407,48 +3510,15 @@ def evaluate_l1_obedience_on_map(
         l2_order_target_angle_deg=_median_angle_from_hist(angle_hist),
         l2_order_hold_within_200u_frac=hold_within / hold_alive if hold_alive > 0.0 else 0.0,
         l2_order_leave_progress_u=leave_prog / leave_win if leave_win > 0.0 else 0.0,
-        episodes=int(resolved_ep),
+        episodes=int(episodes),
         move_take_samples=int(np.sum(angle_hist)),
         hold_alive_ticks=round(hold_alive),
         leave_windows=round(leave_win),
     )
 
 
-def evaluate_l1_obedience_exam(
-    l1_policy: LoadedCorePolicy | Path,
-    map_specs: Sequence[MapSpec],
-    *,
-    l0_policy: LoadedCorePolicy | Path | None = None,
-    episodes_per_map: int = 16,
-    max_ticks: int = 360,
-    order_renew_ticks: int = 120,
-    controlled_agent: int = 0,
-    control_full_team: bool = True,
-    seed: int = 42,
-    deterministic: bool = True,
-) -> L1ObedienceMetrics:
-    """Run a deterministic L1 obedience exam across ``map_specs`` and aggregate metrics."""
-    if len(map_specs) == 0:
-        raise ValueError("map_specs must be non-empty")
-    resolved_l1 = load_core_policy(l1_policy) if isinstance(l1_policy, Path) else l1_policy
-    resolved_l0 = load_core_policy(l0_policy) if isinstance(l0_policy, Path) else l0_policy
-    pad_target = compute_common_map_pad_target(map_specs, unify_rules=True) if len(map_specs) > 1 else None
-    per_map = [
-        evaluate_l1_obedience_on_map(
-            map_spec,
-            resolved_l1,
-            l0_policy=resolved_l0,
-            episodes_per_map=episodes_per_map,
-            max_ticks=max_ticks,
-            order_renew_ticks=order_renew_ticks,
-            controlled_agent=controlled_agent,
-            control_full_team=control_full_team,
-            seed=seed + idx,
-            deterministic=deterministic,
-            pad_target=pad_target,
-        )
-        for idx, map_spec in enumerate(map_specs)
-    ]
+def _aggregate_l1_obedience_metrics(per_map: Sequence[L1ObedienceMetrics]) -> L1ObedienceMetrics:
+    """Aggregate per-map :class:`L1ObedienceMetrics` across held-out exam maps."""
     total_ep = sum(m.episodes for m in per_map)
     total_mt = sum(m.move_take_samples for m in per_map)
     total_hold = sum(m.hold_alive_ticks for m in per_map)
@@ -3471,3 +3541,85 @@ def evaluate_l1_obedience_exam(
         hold_alive_ticks=int(total_hold),
         leave_windows=int(total_leave),
     )
+
+
+def evaluate_l1_obedience_on_map(
+    map_spec: MapSpec,
+    l1_policy: LoadedCorePolicy,
+    *,
+    l0_policy: LoadedCorePolicy | None = None,
+    cfg: CoreExamConfig | None = None,
+    episodes_per_map: int = 16,
+    max_ticks: int = 360,
+    order_renew_ticks: int = 120,
+    controlled_agent: int = 0,
+    control_full_team: bool = True,
+    seed: int = 42,
+    deterministic: bool = True,
+    pad_target: CommonMapPadTarget | None = None,
+) -> L1ObedienceMetrics:
+    """Evaluate L1 obedience to synthetic L2 ``BotOrder``s on one ``MapSpec``."""
+    batch_out, resolved_ep = _dispatch_l1_obedience_on_map(
+        map_spec,
+        l1_policy,
+        l0_policy=l0_policy,
+        cfg=cfg,
+        episodes_per_map=episodes_per_map,
+        max_ticks=max_ticks,
+        order_renew_ticks=order_renew_ticks,
+        controlled_agent=controlled_agent,
+        control_full_team=control_full_team,
+        seed=seed,
+        deterministic=deterministic,
+        pad_target=pad_target,
+    )
+    host_out: _L1ObedienceBatchOut = jax.device_get(batch_out)
+    return _l1_obedience_metrics_from_host_out(host_out, episodes=resolved_ep)
+
+
+def evaluate_l1_obedience_exam(
+    l1_policy: LoadedCorePolicy | Path,
+    map_specs: Sequence[MapSpec],
+    *,
+    l0_policy: LoadedCorePolicy | Path | None = None,
+    episodes_per_map: int = 16,
+    max_ticks: int = 360,
+    order_renew_ticks: int = 120,
+    controlled_agent: int = 0,
+    control_full_team: bool = True,
+    seed: int = 42,
+    deterministic: bool = True,
+    pad_target: CommonMapPadTarget | None = None,
+) -> L1ObedienceMetrics:
+    """Run a deterministic L1 obedience exam across ``map_specs`` and aggregate metrics."""
+    if len(map_specs) == 0:
+        raise ValueError("map_specs must be non-empty")
+    resolved_l1 = load_core_policy(l1_policy) if isinstance(l1_policy, Path) else l1_policy
+    resolved_l0 = load_core_policy(l0_policy) if isinstance(l0_policy, Path) else l0_policy
+    resolved_pad_target = (
+        pad_target
+        if pad_target is not None
+        else (compute_common_map_pad_target(map_specs, unify_rules=True) if len(map_specs) > 1 else None)
+    )
+    dispatched = [
+        _dispatch_l1_obedience_on_map(
+            map_spec,
+            resolved_l1,
+            l0_policy=resolved_l0,
+            episodes_per_map=episodes_per_map,
+            max_ticks=max_ticks,
+            order_renew_ticks=order_renew_ticks,
+            controlled_agent=controlled_agent,
+            control_full_team=control_full_team,
+            seed=seed + idx,
+            deterministic=deterministic,
+            pad_target=resolved_pad_target,
+        )
+        for idx, map_spec in enumerate(map_specs)
+    ]
+    host_outs: list[_L1ObedienceBatchOut] = jax.device_get([batch_out for batch_out, _ in dispatched])
+    per_map = [
+        _l1_obedience_metrics_from_host_out(host_out, episodes=ep)
+        for host_out, (_, ep) in zip(host_outs, dispatched, strict=True)
+    ]
+    return _aggregate_l1_obedience_metrics(per_map)

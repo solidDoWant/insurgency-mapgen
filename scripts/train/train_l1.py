@@ -16,6 +16,7 @@ _SCRIPT_DIR = Path(__file__).resolve().parent
 if str(_SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPT_DIR))
 
+import _common as _train_common  # noqa: E402
 from _common import (  # noqa: E402
     BASELINE_CACHE_FILENAME,
     BEST_SYMLINK_NAME,
@@ -34,6 +35,7 @@ from _common import (  # noqa: E402
     configure_jax_cache,
     counterattack_disable_for_pass,
     discover_maps,
+    evaluate_cached_l1_team_and_obedience_exams,
     evaluate_cached_team_exam,
     evaluate_l1_obedience_exam_entry,
     exam_gate_score,
@@ -381,7 +383,12 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
 
     from mapgen.sim.core.adapters import DenseRewardShaping
     from mapgen.sim.core.exams_metrics import CoreExamConfig
-    from mapgen.sim.core.map_bridge import compute_common_map_pad_target
+    from mapgen.sim.core.map_bridge import (
+        CommonMapPadTarget,
+        MapSpec,
+        compute_common_map_pad_target,
+        stage_map_spec_for_device,
+    )
     from mapgen.sim.core.train_runner import (
         PfspDefenderPool,
         StagedEnvParamsCache,
@@ -424,6 +431,26 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
         counterattack_disable=bool(args.counterattack_disable),
         attacker_frag_stock_max=int(args.attacker_frag_stock_max),
     )
+    has_real_exam_specs = bool(exam_specs) and all(isinstance(spec, MapSpec) for spec in exam_specs)
+    base_exam_pad_target = (
+        compute_common_map_pad_target(exam_specs, unify_rules=True)
+        if has_real_exam_specs and len(exam_specs) > 1
+        else None
+    )
+    base_staged_exam_specs = (
+        [stage_map_spec_for_device(spec, base_exam_pad_target) for spec in exam_specs]
+        if has_real_exam_specs
+        else list(exam_specs)
+    )
+    staged_exam_by_ca: dict[bool, tuple[list[MapSpec], CommonMapPadTarget | None]] = {}
+    for ca_flag in {bool(flag) for flag in plan["counterattack_disable_schedule"]}:
+        ca_specs = with_counterattack_disable(base_staged_exam_specs, ca_flag)
+        ca_pad_target = (
+            compute_common_map_pad_target(ca_specs, unify_rules=True)
+            if has_real_exam_specs and len(ca_specs) > 1
+            else None
+        )
+        staged_exam_by_ca[ca_flag] = (ca_specs, ca_pad_target)
 
     exam_cfg = CoreExamConfig(episodes_per_map=args.exam_episodes, max_ticks=args.exam_max_ticks, seed=42)
     baseline_cache = ExamBaselineCache(baseline_cache_path)
@@ -467,7 +494,7 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
                 spec._replace(tables=spec.tables._replace(nav_progress_scale=nav_scale_arr))
                 for spec in with_counterattack_disable(fit_specs, pass_ca_disable)
             ]
-            pass_exam_specs = with_counterattack_disable(exam_specs, pass_ca_disable)
+            pass_exam_specs, pass_exam_pad_target = staged_exam_by_ca[pass_ca_disable]
             cfg = build_core_train_config(
                 iterations=args.iterations_per_pass,
                 batch_size=args.batch_size,
@@ -555,9 +582,6 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
                 if (frozen_l0_policy is not None and exam_l0_ckpt == l0_ckpt)
                 else try_load_core_policy(exam_l0_ckpt)
             )
-            pass_exam_pad_target = (
-                compute_common_map_pad_target(pass_exam_specs, unify_rules=True) if len(pass_exam_specs) > 1 else None
-            )
 
             team_exam_extra: dict[str, Any] = {}
             if pass_l1_policy is not None:
@@ -566,36 +590,60 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
                 team_exam_extra["lower_policy"] = pass_l0_policy
             if pass_exam_pad_target is not None:
                 team_exam_extra["pad_target"] = pass_exam_pad_target
-            team_exam = evaluate_cached_team_exam(
-                latest_dir,
-                pass_exam_specs,
-                stage="level1-8v8",
-                step=result.steps_completed,
-                cfg=exam_cfg,
-                baseline_cache=baseline_cache,
-                lower_checkpoint=exam_l0_ckpt,
-                control_full_team=bool(args.control_full_team),
-                **team_exam_extra,
-            )
-            _sync_dashboard_exams(out_dir, team_exam, extra_dashboard_dirs=args.dashboard_dir)
 
+            use_pipelined_l1_exams = (
+                bool(args.include_l2_order)
+                and evaluate_cached_team_exam is _train_common.evaluate_cached_team_exam
+                and evaluate_l1_obedience_exam_entry is _train_common.evaluate_l1_obedience_exam_entry
+            )
             obedience_exam: dict[str, Any] | None = None
-            if args.include_l2_order:
-                obed_extra: dict[str, Any] = {}
-                if pass_l1_policy is not None:
-                    obed_extra["policy"] = pass_l1_policy
-                if pass_l0_policy is not None:
-                    obed_extra["lower_policy"] = pass_l0_policy
-                obedience_exam = evaluate_l1_obedience_exam_entry(
+            if use_pipelined_l1_exams:
+                team_exam, obedience_exam = evaluate_cached_l1_team_and_obedience_exams(
                     latest_dir,
                     pass_exam_specs,
-                    lower_checkpoint=exam_l0_ckpt,
-                    stage="level1-obedience",
+                    team_stage="level1-8v8",
+                    obedience_stage="level1-obedience",
                     step=result.steps_completed,
+                    cfg=exam_cfg,
+                    baseline_cache=baseline_cache,
+                    lower_checkpoint=exam_l0_ckpt,
                     control_full_team=bool(args.control_full_team),
-                    **obed_extra,
+                    **team_exam_extra,
                 )
+                _sync_dashboard_exams(out_dir, team_exam, extra_dashboard_dirs=args.dashboard_dir)
                 _sync_dashboard_exams(out_dir, obedience_exam, extra_dashboard_dirs=args.dashboard_dir)
+            else:
+                team_exam = evaluate_cached_team_exam(
+                    latest_dir,
+                    pass_exam_specs,
+                    stage="level1-8v8",
+                    step=result.steps_completed,
+                    cfg=exam_cfg,
+                    baseline_cache=baseline_cache,
+                    lower_checkpoint=exam_l0_ckpt,
+                    control_full_team=bool(args.control_full_team),
+                    **team_exam_extra,
+                )
+                _sync_dashboard_exams(out_dir, team_exam, extra_dashboard_dirs=args.dashboard_dir)
+
+                if args.include_l2_order:
+                    obed_extra: dict[str, Any] = {}
+                    if pass_l1_policy is not None:
+                        obed_extra["policy"] = pass_l1_policy
+                    if pass_l0_policy is not None:
+                        obed_extra["lower_policy"] = pass_l0_policy
+                    if pass_exam_pad_target is not None:
+                        obed_extra["pad_target"] = pass_exam_pad_target
+                    obedience_exam = evaluate_l1_obedience_exam_entry(
+                        latest_dir,
+                        pass_exam_specs,
+                        lower_checkpoint=exam_l0_ckpt,
+                        stage="level1-obedience",
+                        step=result.steps_completed,
+                        control_full_team=bool(args.control_full_team),
+                        **obed_extra,
+                    )
+                    _sync_dashboard_exams(out_dir, obedience_exam, extra_dashboard_dirs=args.dashboard_dir)
 
             score = exam_gate_score(team_exam)
             improved, best_score, snap_dir = _snapshot_best(

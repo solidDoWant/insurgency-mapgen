@@ -1234,6 +1234,36 @@ def evaluate_l0_obedience_exam_entry(
     }
 
 
+def _format_l1_obedience_exam_entry(
+    *,
+    stage: str,
+    step: int,
+    metrics: Any,
+) -> dict[str, Any]:
+    """Format aggregated :class:`L1ObedienceMetrics` into a dashboard-compatible ``exams.json`` entry."""
+    passed = bool(
+        metrics.l2_order_target_angle_deg < 60.0
+        and metrics.l2_order_hold_within_200u_frac >= 0.5
+        and metrics.l2_order_leave_progress_u > 0.0
+    )
+    return {
+        "checkpoint": f"{SNAPSHOT_PREFIX}{step:06d}",
+        "stage": stage,
+        "step": int(step),
+        "summary": (
+            f"target_ang={metrics.l2_order_target_angle_deg:.1f}deg, "
+            f"hold_200u={metrics.l2_order_hold_within_200u_frac:.2f}, "
+            f"leave_prog={metrics.l2_order_leave_progress_u:.1f}u"
+        ),
+        "scores": {
+            "l2_order_target_angle_deg": metrics.l2_order_target_angle_deg,
+            "l2_order_hold_within_200u_frac": metrics.l2_order_hold_within_200u_frac,
+            "l2_order_leave_progress_u": metrics.l2_order_leave_progress_u,
+        },
+        "passed": passed,
+    }
+
+
 def evaluate_l1_obedience_exam_entry(
     checkpoint_dir: Path,
     map_specs: Sequence[MapSpec],
@@ -1249,6 +1279,7 @@ def evaluate_l1_obedience_exam_entry(
     seed: int = 42,
     policy: LoadedCorePolicy | None = None,
     lower_policy: LoadedCorePolicy | None = None,
+    pad_target: CommonMapPadTarget | None = None,
 ) -> dict[str, Any]:
     """Run the dedicated L1 L2-order obedience exam and return a dashboard-compatible ``exams.json`` entry."""
     from mapgen.sim.core.exams_eval import evaluate_l1_obedience_exam
@@ -1263,28 +1294,128 @@ def evaluate_l1_obedience_exam_entry(
         controlled_agent=controlled_agent,
         control_full_team=control_full_team,
         seed=seed,
+        pad_target=pad_target,
     )
-    passed = bool(
-        m.l2_order_target_angle_deg < 60.0
-        and m.l2_order_hold_within_200u_frac >= 0.5
-        and m.l2_order_leave_progress_u > 0.0
+    return _format_l1_obedience_exam_entry(stage=stage, step=step, metrics=m)
+
+
+def evaluate_cached_l1_team_and_obedience_exams(
+    checkpoint_dir: Path,
+    map_specs: Sequence[MapSpec],
+    *,
+    team_stage: str = "level1-8v8",
+    obedience_stage: str = "level1-obedience",
+    step: int,
+    cfg: CoreExamConfig,
+    baseline_cache: ExamBaselineCache,
+    lower_checkpoint: Path | None = None,
+    controlled_agent: int = 0,
+    control_full_team: bool = True,
+    fixed_objective_directive: bool = False,
+    obedience_episodes_per_map: int = 16,
+    obedience_max_ticks: int = 360,
+    order_renew_ticks: int = 120,
+    obedience_seed: int = 42,
+    policy: LoadedCorePolicy | None = None,
+    lower_policy: LoadedCorePolicy | None = None,
+    pad_target: CommonMapPadTarget | None = None,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Pipeline L1 team and L1 obedience exam dispatches across all maps before one ``jax.device_get`` barrier."""
+    import jax
+
+    from mapgen.sim.core.checkpoint import load_core_policy
+    from mapgen.sim.core.exams_eval import (
+        _aggregate_l1_obedience_metrics,
+        _dispatch_l1_obedience_on_map,
+        _dispatch_policy_on_map,
+        _l1_obedience_metrics_from_host_out,
     )
-    return {
-        "checkpoint": f"{SNAPSHOT_PREFIX}{step:06d}",
-        "stage": stage,
-        "step": int(step),
-        "summary": (
-            f"target_ang={m.l2_order_target_angle_deg:.1f}deg, "
-            f"hold_200u={m.l2_order_hold_within_200u_frac:.2f}, "
-            f"leave_prog={m.l2_order_leave_progress_u:.1f}u"
-        ),
-        "scores": {
-            "l2_order_target_angle_deg": m.l2_order_target_angle_deg,
-            "l2_order_hold_within_200u_frac": m.l2_order_hold_within_200u_frac,
-            "l2_order_leave_progress_u": m.l2_order_leave_progress_u,
-        },
-        "passed": passed,
-    }
+    from mapgen.sim.core.exams_metrics import CoreExamConfig, _aggregate_exam_metrics, _metrics_from_batch_out
+    from mapgen.sim.core.map_bridge import compute_common_map_pad_target
+
+    if len(map_specs) == 0:
+        raise ValueError("map_specs must be non-empty")
+    resolved_policy = policy if policy is not None else load_core_policy(checkpoint_dir)
+    resolved_lower = (
+        lower_policy
+        if lower_policy is not None
+        else (load_core_policy(lower_checkpoint) if lower_checkpoint is not None else None)
+    )
+    resolved_pad_target = (
+        pad_target
+        if pad_target is not None
+        else (compute_common_map_pad_target(map_specs, unify_rules=True) if len(map_specs) > 1 else None)
+    )
+    baselines = baseline_cache.get_or_compute_team_baselines(
+        map_specs,
+        cfg=cfg,
+        controlled_agent=controlled_agent,
+        control_full_team=control_full_team,
+        pad_target=resolved_pad_target,
+    )
+
+    team_device_outs = []
+    for idx, map_spec in enumerate(map_specs):
+        map_cfg = CoreExamConfig(
+            episodes_per_map=cfg.episodes_per_map,
+            max_ticks=cfg.max_ticks,
+            seed=cfg.seed + idx,
+            pass_win_margin=cfg.pass_win_margin,
+            pass_reward_margin=cfg.pass_reward_margin,
+            min_kill_margin=cfg.min_kill_margin,
+            min_objective_margin=cfg.min_objective_margin,
+        )
+        team_device_outs.append(
+            _dispatch_policy_on_map(
+                map_spec,
+                resolved_policy,
+                cfg=map_cfg,
+                lower_policy=resolved_lower,
+                mode="policy",
+                controlled_agent=controlled_agent,
+                control_full_team=control_full_team,
+                fixed_objective_directive=fixed_objective_directive,
+                pad_target=resolved_pad_target,
+            )
+        )
+
+    obed_dispatched = [
+        _dispatch_l1_obedience_on_map(
+            map_spec,
+            resolved_policy,
+            l0_policy=resolved_lower,
+            episodes_per_map=obedience_episodes_per_map,
+            max_ticks=obedience_max_ticks,
+            order_renew_ticks=order_renew_ticks,
+            controlled_agent=controlled_agent,
+            control_full_team=control_full_team,
+            seed=obedience_seed + idx,
+            deterministic=True,
+            pad_target=resolved_pad_target,
+        )
+        for idx, map_spec in enumerate(map_specs)
+    ]
+
+    team_host_outs, obed_host_outs = jax.device_get((team_device_outs, [batch_out for batch_out, _ in obed_dispatched]))
+    policy_m = _aggregate_exam_metrics(
+        [_metrics_from_batch_out(host_out, cfg.episodes_per_map) for host_out in team_host_outs]
+    )
+    team_entry = _format_exam_entry(
+        checkpoint_name=f"{SNAPSHOT_PREFIX}{step:06d}",
+        stage=team_stage,
+        step=step,
+        policy_m=policy_m,
+        baselines=baselines,
+        cfg=cfg,
+    )
+    obed_m = _aggregate_l1_obedience_metrics(
+        [
+            _l1_obedience_metrics_from_host_out(host_out, episodes=ep)
+            for host_out, (_, ep) in zip(obed_host_outs, obed_dispatched, strict=True)
+        ]
+    )
+    obed_entry = _format_l1_obedience_exam_entry(stage=obedience_stage, step=step, metrics=obed_m)
+    return team_entry, obed_entry
 
 
 DEFAULT_REPLAY_WAIT_TIMEOUT_S: Final[float] = 1800.0
