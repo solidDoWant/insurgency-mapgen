@@ -2705,3 +2705,13 @@ def evaluate_l0_obedience_exam(
         for host_out, (_, ep, en_pk) in zip(host_outs, dispatched, strict=True)
     ]
     return _aggregate_l0_obedience_metrics(per_map)
+
+
+from mapgen.sim.core.exams_l0_multi_threat import (  # noqa: E402, F401
+    MULTI_THREAT_MATCHUPS,
+    MULTI_THREAT_MAX_AGENTS,
+    L0MultiThreatMetrics,
+    _dispatch_l0_multi_threat_on_map,
+    evaluate_l0_multi_threat_exam,
+    evaluate_l0_multi_threat_on_map,
+)

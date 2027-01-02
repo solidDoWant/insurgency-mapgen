@@ -357,6 +357,9 @@ def test_train_l0_run_training_sizes_combat_exam_to_2_agents_and_reuses_in_memor
     monkeypatch.setattr(train_l0, "evaluate_cached_team_exam", _make_exam_stub("team", "level0-8v8"))
     monkeypatch.setattr(train_l0, "evaluate_cached_l0_combat_exam", _make_exam_stub("combat", "level0-combat"))
     monkeypatch.setattr(train_l0, "evaluate_l0_obedience_exam_entry", _make_exam_stub("obedience", "level0-obedience"))
+    monkeypatch.setattr(
+        train_l0, "evaluate_l0_multi_threat_exam_entry", _make_exam_stub("multi_threat", "level0-multi-threat")
+    )
     monkeypatch.setattr(train_l0, "_snapshot_best", lambda *_a, **_kw: (True, 0.5, None))
     monkeypatch.setattr(ckpt_mod, "_make_policy_act_fn", lambda *_a, **_kw: lambda *x: x)
     monkeypatch.setattr(
@@ -386,23 +389,32 @@ def test_train_l0_run_training_sizes_combat_exam_to_2_agents_and_reuses_in_memor
     )
     train_l0.run_training(args)
 
-    team_specs, combat_specs, obed_specs = (
+    team_specs, combat_specs, obed_specs, mt_specs = (
         captured["team"]["specs"],
         captured["combat"]["specs"],
         captured["obedience"]["specs"],
+        captured["multi_threat"]["specs"],
     )
     assert [s.config.caps.agents for s in team_specs] == [16, 16]
     assert [s.config.caps.agents for s in obed_specs] == [16, 16]
     assert [s.config.caps.agents for s in combat_specs] == [2, 2]
+    assert [s.config.caps.agents for s in mt_specs] == [6, 6]
     assert all(cs.tables is ts.tables for cs, ts in zip(combat_specs, team_specs, strict=True))
+    assert all(ms.tables is ts.tables for ms, ts in zip(mt_specs, team_specs, strict=True))
     assert all(s.config.caps.areas == 5 and s.config.caps.edges == 6 for s in team_specs)
     assert all(isinstance(s.tables.area_centers, jax.Array) for s in team_specs)
 
     team_pol = captured["team"]["policy"]
-    assert team_pol is captured["combat"]["policy"] is captured["obedience"]["policy"]
+    assert (
+        team_pol
+        is captured["combat"]["policy"]
+        is captured["obedience"]["policy"]
+        is captured["multi_threat"]["policy"]
+    )
     assert team_pol.params is sentinel_params
     assert team_pol.obs_norm is sentinel_obs
     assert team_pol.popart_state is sentinel_popart
     assert captured["team"]["pad_target"].caps.agents == 16
     assert captured["combat"]["pad_target"].caps.agents == 2
+    assert captured["multi_threat"]["pad_target"].caps.agents == 6
     assert captured["obedience"]["pad_target"] is captured["team"]["pad_target"]

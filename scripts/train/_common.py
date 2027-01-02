@@ -1459,6 +1459,55 @@ def evaluate_l0_pass_exams(
     return team_entry, combat_entry, obed_entry
 
 
+def evaluate_l0_multi_threat_exam_entry(
+    checkpoint_dir: Path,
+    map_specs: Sequence[MapSpec],
+    *,
+    stage: str = "level0-multi-threat",
+    step: int,
+    episodes_per_map: int = 16,
+    max_ticks: int = 300,
+    controlled_agent: int = 0,
+    seed: int = 42,
+    policy: LoadedCorePolicy | None = None,
+    pad_target: CommonMapPadTarget | None = None,
+) -> dict[str, Any]:
+    """Run the outcome-based asymmetric multi-threat L0 exam and return an ``exams.json`` entry."""
+    from mapgen.sim.core.exams_l0_multi_threat import evaluate_l0_multi_threat_exam
+
+    m = evaluate_l0_multi_threat_exam(
+        policy if policy is not None else checkpoint_dir,
+        map_specs,
+        episodes_per_map=episodes_per_map,
+        max_ticks=max_ticks,
+        controlled_agent=controlled_agent,
+        seed=seed,
+        pad_target=pad_target,
+    )
+    passed = bool(m.win_rate >= 0.25 and m.kills_per_episode >= 1.0)
+    return {
+        "checkpoint": f"{SNAPSHOT_PREFIX}{step:06d}",
+        "stage": stage,
+        "step": int(step),
+        "summary": (
+            f"win_rate={m.win_rate:.2f}, surv={m.survival_rate:.2f}, "
+            f"hp={m.mean_remaining_hp:.1f}, alive_s={m.mean_time_alive_s:.1f}s, "
+            f"kd={m.kd_ratio:.2f}, dmg_taken={m.mean_damage_taken:.1f}"
+        ),
+        "scores": {
+            "win_rate": m.win_rate,
+            "survival_rate": m.survival_rate,
+            "mean_remaining_hp": m.mean_remaining_hp,
+            "mean_time_alive_s": m.mean_time_alive_s,
+            "kills_per_episode": m.kills_per_episode,
+            "deaths_per_episode": m.deaths_per_episode,
+            "kd_ratio": m.kd_ratio,
+            "mean_damage_taken": m.mean_damage_taken,
+        },
+        "passed": passed,
+    }
+
+
 def evaluate_l1_obedience_exam_entry(
     checkpoint_dir: Path,
     map_specs: Sequence[MapSpec],
