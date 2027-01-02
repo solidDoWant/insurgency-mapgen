@@ -464,3 +464,43 @@ def test_cuda_ffi_movement_gpu_parity(cfg: _MoveScenarioCfg) -> None:
         cur_ffi = _run_ffi(cur_ffi, tick_act, world)
         cur_ref = _run_ref(cur_ref, tick_act, world)
         _assert_movement_parity(cur_ffi, cur_ref, atol=1e-4)
+
+
+@pytest.mark.skipif(not cuda_ffi_available(), reason="CUDA FFI + GPU backend unavailable")
+def test_cuda_ffi_movement_teammate_push_mask_parity() -> None:
+    """Fused CUDA FFI ``step_movement`` matches pure-JAX reference with mixed ``teammate_push_mask``."""
+    cfg = _MoveScenarioCfg(17, 4, 8, False, True, True, True)
+    agents, action, world, tables, config, wf, lad, fir = _build_scenario(cfg)
+    push_mask = jnp.broadcast_to(
+        (jnp.arange(cfg.num_agents, dtype=jnp.int32) >= jnp.int32(cfg.num_agents // 2))[None, :],
+        (cfg.batch, cfg.num_agents),
+    )
+
+    out_ffi = jax.jit(
+        lambda ag: step_movement(
+            ag,
+            action,
+            tables,
+            config,
+            world=world,
+            weight_factor=wf,
+            ladder_mask=lad,
+            firing=fir,
+            teammate_push_mask=push_mask,
+        )
+    )(agents)
+    out_ref = jax.jit(
+        lambda ag: step_movement(
+            ag,
+            action,
+            tables,
+            config,
+            world=world,
+            weight_factor=wf,
+            ladder_mask=lad,
+            firing=fir,
+            teammate_push_mask=push_mask,
+            use_pallas=False,
+        )
+    )(agents)
+    _assert_movement_parity(out_ffi, out_ref, atol=1e-4)

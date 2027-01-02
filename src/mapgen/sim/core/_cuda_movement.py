@@ -630,7 +630,7 @@ static __device__ __forceinline__ void eval_area_candidate(
 }
 
 extern "C" __global__ void cuda_movement_step_kernel(
-    // Input buffers (47)
+    // Input buffers (48)
     const float* __restrict__ hull_grid,
     const float* __restrict__ hull_free,
     const float* __restrict__ origin_xy,
@@ -678,6 +678,7 @@ extern "C" __global__ void cuda_movement_step_kernel(
     const int8_t* __restrict__ act_want_stance,
     const int8_t* __restrict__ act_want_lean,
     const uint8_t* __restrict__ act_flags,
+    const uint8_t* __restrict__ in_teammate_push,
     // Output buffers (29)
     float* __restrict__ out_pos,
     float* __restrict__ out_vel,
@@ -758,7 +759,7 @@ extern "C" __global__ void cuda_movement_step_kernel(
     int8_t next_stance = 0, next_stance_from = 0;
     float next_health = 0.0f, next_stamina = 0.0f, full_stamina = 0.0f;
     bool next_alive = false, og = false, on_ladder = false, live = false;
-    bool in_active_mask = false, sep_live = false, z_unsnapped = false;
+    bool in_active_mask = false, sep_live = false, z_unsnapped = false, teammate_push = false;
     bool sprinting = false, in_slide = false, next_jump_held = false, air_j = false;
     float next_lean = 0.0f, lean_sy = 0.0f, lean_sz = 0.0f, lean_hy = 0.0f;
     float next_eye = 0.0f, next_crouch_frac = 0.0f, next_stance_timer = 0.0f;
@@ -795,6 +796,7 @@ extern "C" __global__ void cuda_movement_step_kernel(
 
         live = in_alive && in_active_mask;
         on_ladder = live && in_lad;
+        teammate_push = (in_teammate_push[idx] != 0u);
 
         px = in_pos[idx * 3 + 0];
         py = in_pos[idx * 3 + 1];
@@ -1210,7 +1212,7 @@ extern "C" __global__ void cuda_movement_step_kernel(
                 dir_x = (a < j) ? -1.0f : 1.0f;
                 dir_y = 0.0f;
             }
-            if (dist < K_KEEPAPART_REACH) {
+            if (teammate_push && team == s_team[slot] && dist < K_KEEPAPART_REACH) {
                 float w = 1.0f - dist / K_KEEPAPART_REACH;
                 soft_sum_x += dir_x * w;
                 soft_sum_y += dir_y * w;
@@ -1539,6 +1541,7 @@ def cuda_movement_step(
     body_radius: float = HULL_HALF_WIDTH,
     separation_z_band: float = 75.0,
     firing: jax.Array | None = None,
+    teammate_push_mask: jax.Array | None = None,
 ) -> AgentState:
     """Run the entire per-tick movement pipeline in a single fused CUDA C++ FFI kernel."""
     assert tables.hull_grid is not None
@@ -1566,6 +1569,13 @@ def cuda_movement_step(
         origin = jnp.broadcast_to(arr[None, :], (batch_size, 2)) if arr.ndim == 1 else arr
 
     in_flags, act_flags = _pack_agent_and_action_flags(agents, action, ladder_mask, firing, total_agents)
+    teammate_push_u8 = (
+        jnp.ones((total_agents,), dtype=jnp.uint8)
+        if teammate_push_mask is None
+        else jnp.broadcast_to(jnp.asarray(teammate_push_mask, dtype=jnp.bool_), (batch_size, num_agents))
+        .astype(jnp.uint8)
+        .reshape(total_agents)
+    )
     has_wf = 1 if weight_factor is not None else 0
     wf_buf = (
         jnp.broadcast_to(weight_factor.astype(jnp.float32), (batch_size, num_agents)).reshape(total_agents)
@@ -1665,6 +1675,7 @@ def cuda_movement_step(
         action.want_stance.astype(jnp.int8).reshape(total_agents),
         action.want_lean.astype(jnp.int8).reshape(total_agents),
         act_flags,
+        teammate_push_u8,
     )
     return _unpack_agent_state(agents, outs, batch_size, num_agents)
 
