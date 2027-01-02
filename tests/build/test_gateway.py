@@ -1097,6 +1097,12 @@ def test_the_puppet_model_option_plays_security_puppets_and_excludes_the_other_p
         read_baseline_request(baseline_body(map="ministry", **good)),
     ):
         assert (options.puppet_model, options.puppet_model_aim_spread) == ("run-1.latest", 1.5)
+        assert options.puppet_model_exam_order is False
+    assert read_baseline_request(
+        baseline_body(map="ministry", **good, puppet_model_exam_order=True)
+    ).puppet_model_exam_order
+    with pytest.raises(UploadError, match="needs puppet_model"):
+        read_baseline_request(baseline_body(map="ministry", puppets_security=8, puppet_model_exam_order=True))
     for bad in (
         {"puppets_security": 0},
         {"puppets_insurgent": 1},
@@ -1105,6 +1111,7 @@ def test_the_puppet_model_option_plays_security_puppets_and_excludes_the_other_p
         {"puppet_model": None},
         {"puppet_model_aim_spread": -0.1},
         {"puppet_model_aim_spread": 10.1},
+        {"puppet_model_exam_order": 1},
     ):
         with pytest.raises(UploadError):
             read_upload(make_tar(good_files(**{**good, **bad})))

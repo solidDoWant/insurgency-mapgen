@@ -930,6 +930,8 @@ class PuppetBrain:
         """
         model = {} if self._model is None else {"aim_spread": self.knobs.aim_spread, "model": self._model.digest}
         read = self._tape.read
+        if getattr(self._model, "exam_order", False):
+            model["exam_order"] = True
         digests = getattr(self._model, "digests", None)
         if digests is not None:
             model["models"] = digests
@@ -967,6 +969,9 @@ def replay_recording(
     model = factory.digest if isinstance(factory, ModelPlayers) else None
     if document.get("model") != model:
         raise PolicyFormatError(f"recording: it is of the model {document.get('model')}, not of {model}")
+    ordered = bool(getattr(factory, "exam_order", False))
+    if document.get("exam_order", False) != ordered:
+        raise PolicyFormatError(f"recording: it was made with exam_order {not ordered}, not {ordered}")
     knobs = None if model is None else AimKnobs(aim_spread=float(document["aim_spread"]))
     brain = PuppetBrain(
         sim_map, factory, int(document["seed"]), knobs=knobs, movement_helpers=movement_helpers and model is None

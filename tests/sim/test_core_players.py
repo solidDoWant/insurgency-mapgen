@@ -8,6 +8,7 @@ import shutil
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 
 import jax.numpy as jnp
 import numpy as np
@@ -22,6 +23,7 @@ from mapgen.build.puppet_protocol import PuppetStep, WireCommand, read_response,
 from mapgen.geometry.collision import CollisionMesh
 from mapgen.sim.core.adapters import FLAT_ACTION_DIM, PICKUP_ACTION_DIM, PICKUP_ORDER_OBS_DIM
 from mapgen.sim.core.checkpoint import META_NAME, WEIGHTS_NAME
+from mapgen.sim.core.exams_eval import _fixed_objective_l1_directive
 from mapgen.sim.core.explosives import ORD_FRAG, ORD_NONE, ORD_SMOKE
 from mapgen.sim.core.hierarchy import (
     L1_ACTION_DIM,
@@ -30,6 +32,7 @@ from mapgen.sim.core.hierarchy import (
     decode_l1_directive_xy_yaw,
     eval_frozen_policy_single,
     policy_hidden_dim,
+    project_l1_directive_obs,
     project_l1_directive_obs_xy_yaw,
 )
 from mapgen.sim.core.map_bridge import map_spec_from_simmap
@@ -634,3 +637,106 @@ def test_a_model_loads_with_the_collision_mesh_beside_the_map_of_its_training(
     ours, cores = (np.asarray(input_vectors(reports, TEAM_SECURITY, s, players.model)) for s in (players.spec, core))
     np.testing.assert_array_equal(ours, cores)
     assert turns(attacker_brain(players.sim_map, SEED, model=players), 0.0, reports)
+
+
+def exam_inputs(players: CorePlayers, reports: Sequence[Observation]) -> np.ndarray:
+    """The directive inputs that core's 8v8 level-0 exam gives agents in these places, at their objective's stage."""
+    origin = np.asarray(players.spec.origin_xy)
+    pos = [[o.position[0] - origin[0], o.position[1] - origin[1], o.position[2]] for o in reports]
+    agents = SimpleNamespace(
+        alive=jnp.ones((1, len(reports)), bool),
+        pos=jnp.asarray([pos], jnp.float32),
+        yaw=jnp.asarray([[o.view[0] for o in reports]], jnp.float32),
+    )
+    assert reports[0].objective is not None
+    stage = jnp.asarray([reports[0].objective.index], jnp.int32)
+    state = SimpleNamespace(agents=agents, objectives=SimpleNamespace(stage=stage))
+    directive = _fixed_objective_l1_directive(state, players.spec.tables)  # ty: ignore[invalid-argument-type]
+    return np.asarray(project_l1_directive_obs(directive, agents))[0]
+
+
+def seen_by_model(players: CorePlayers, reports: Sequence[Observation]) -> np.ndarray:
+    """The inputs that `players` give the model for these reports."""
+    act, seen = players._act, []
+
+    def recorded(vectors: jnp.ndarray, *arguments: object, **more: object) -> object:
+        seen.append(np.asarray(vectors))
+        return act(vectors, *arguments, **more)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(players, "_act", recorded)
+        players.decide(reports, players.no_memory(), np.ones(len(reports), np.bool_))
+    return seen[0]
+
+
+def goal_model(folder: Path) -> Path:
+    """A level-0 model that reads a directive."""
+    return save_model(
+        folder,
+        {"dt": 0.1, "stride": 1, "max_ticks": 900},
+        level="level0",
+        sizes=(l0_obs_dim(BucketCaps(rays=RAYS)) + L1_DIRECTIVE_DIM, FLAT_ACTION_DIM),
+    )
+
+
+def test_a_level_0_model_alone_gets_the_order_of_the_exam_only_when_asked(
+    sim: SimMap, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(core_players, "ROWS", 2)
+    folder = goal_model(tmp_path / "latest")
+    plain, ordered = load_players(folder, game_of(sim)), load_players(folder, game_of(sim), exam_order=True)
+    assert not plain.exam_order
+    assert ordered.exam_order
+    # The second stage is the next objective, after a capture.
+    for stage in (0, 1):
+        reports = [report(sim, 1, 0.0, stage=stage), report(sim, 2, 3.0, stage=stage, x=200.0)]
+        base = np.asarray(input_vectors(reports, TEAM_SECURITY, plain.spec, plain.model))
+        np.testing.assert_array_equal(seen_by_model(plain, reports), base)
+        got = seen_by_model(ordered, reports)
+        np.testing.assert_array_equal(got[:, : base.shape[1]], base)
+        order = got[:, base.shape[1] :]
+        assert order.shape[1] == L1_DIRECTIVE_DIM
+        np.testing.assert_allclose(order, exam_inputs(ordered, reports), atol=1e-6)
+        # Full urgency, no utility, and the way to the zone of this stage in the puppet's own frame.
+        np.testing.assert_array_equal(order[:, 5], 1.0)
+        np.testing.assert_array_equal(order[:, 6:], 0.0)
+        zones = plain.spec.tables.objective_zones
+        assert zones is not None
+        for o, row in zip(reports, order, strict=True):
+            away = np.asarray(zones[stage, :2]) + np.asarray(plain.spec.origin_xy) - np.asarray(o.position[:2])
+            turn = np.arctan2(away[1], away[0]) - np.radians(o.view[0])
+            np.testing.assert_allclose(row[:2], [np.cos(turn), -np.sin(turn)], atol=1e-4)
+            np.testing.assert_allclose(row[3:5], [np.cos(turn), -np.sin(turn)], atol=1e-4)
+
+
+def test_the_order_of_the_exam_is_refused_with_a_level_1_or_without_inputs_for_it(
+    sim: SimMap, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(core_players, "ROWS", 2)
+    folder = save_model(
+        tmp_path / "upper",
+        {"dt": 0.1, "action_space": "l1_directive", "lower_checkpoint": "/runs/level0/latest"},
+        sizes=(obs_dim(BucketCaps(rays=RAYS)), L1_ACTION_DIM),
+    )
+    goal_model(folder / LOWER_DIR)
+    with pytest.raises(CoreModelError, match="level 0 alone"):
+        load_players(folder, game_of(sim), exam_order=True)
+    blind = save_model(tmp_path / "blind", {"dt": 0.1}, level="level0", sizes=PLAIN)
+    with pytest.raises(CoreModelError, match="reads a directive"):
+        load_players(blind, game_of(sim), exam_order=True)
+
+
+def test_a_recording_with_the_order_of_the_exam_replays_only_with_it(
+    sim: SimMap, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(core_players, "ROWS", 2)
+    folder = goal_model(tmp_path / "latest")
+    ordered = load_players(folder, game_of(sim), exam_order=True)
+    brain = attacker_brain(sim, SEED, model=ordered)
+    for step in range(3):
+        turns(brain, 0.1 * step, [report(sim, 5, 0.1 * step)])
+    recording = brain.recording()
+    assert json.loads(recording)["exam_order"] is True
+    assert replay_recording(recording, sim, ordered) == recorded_answers(recording)
+    with pytest.raises(PolicyFormatError, match="exam_order"):
+        replay_recording(recording, sim, load_players(folder, game_of(sim)))

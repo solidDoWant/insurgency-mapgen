@@ -458,6 +458,7 @@ def _remote_build(arguments: argparse.Namespace) -> int:
             puppet_strategy=read_genome(arguments.puppet_strategy) if arguments.puppet_strategy else None,
             puppet_model=arguments.puppet_model,
             puppet_model_aim_spread=arguments.puppet_model_aim_spread,
+            puppet_model_exam_order=arguments.puppet_model_exam_order,
         )
         result = remote_build(
             gateway,
@@ -558,6 +559,7 @@ def _loop(arguments: argparse.Namespace, registry: Registry) -> int:
         puppet_strategy=None,
         puppet_model=None,
         puppet_model_aim_spread=0.0,
+        puppet_model_exam_order=False,
     )
     report = argparse.Namespace(
         map=name,
@@ -1158,6 +1160,11 @@ def _add_remote_build_parser(commands: "argparse._SubParsersAction[argparse.Argu
         default=0.0,
         metavar="DEGREES",
         help="with --puppet-model, the aim error of its puppets; 0, the default, is that of its training",
+    )
+    remote.add_argument(
+        "--puppet-model-exam-order",
+        action="store_true",
+        help="for test matches: with --puppet-model of a level 0 alone, its puppets get the order of the 8v8 exam",
     )
     remote.add_argument("--vmf", type=Path, default=None, help="send this VMF instead of the built one (tests only)")
     remote.add_argument("--wait-minutes", type=float, default=240.0, help="give up waiting after this long")
