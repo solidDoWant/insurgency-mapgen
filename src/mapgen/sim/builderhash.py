@@ -9,11 +9,16 @@ from __future__ import annotations
 
 import functools
 import hashlib
+import json
+import os
+import sys
+import tempfile
 from collections.abc import Callable
 from pathlib import Path
 from typing import Final
 
 import mapgen
+from mapgen.atomic import write_bytes_atomic
 from mapgen.hashing import code_only
 from mapgen.sim import movement
 
@@ -72,12 +77,55 @@ def module_text(module: str) -> bytes:
     return Path(mapgen.__file__).parent.joinpath(*module.split(".")[1:]).with_suffix(".py").read_bytes()
 
 
+def _code_hash_cache_path() -> Path:
+    base = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache"))
+    return base / "mapgen" / f"builderhash-py{sys.version_info.major}.{sys.version_info.minor}.json"
+
+
+def _load_code_hash_cache(path: Path) -> dict[str, str]:
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(raw, dict):
+            return {str(k): str(v) for k, v in raw.items()}
+    except (OSError, ValueError):
+        pass
+    return {}
+
+
+def _save_code_hash_cache(path: Path, cache: dict[str, str]) -> None:
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        write_bytes_atomic(path, json.dumps(cache, sort_keys=True).encode("utf-8"))
+    except OSError:
+        try:
+            ver = f"{sys.version_info.major}.{sys.version_info.minor}"
+            fallback = Path(tempfile.gettempdir()) / f"mapgen-builderhash-py{ver}.json"
+            write_bytes_atomic(fallback, json.dumps(cache, sort_keys=True).encode("utf-8"))
+        except OSError:
+            pass
+
+
 def builder_hash(text: Callable[[str], bytes] = module_text) -> str:
     """The sha256 of the code of every module of `BUILDER_MODULES` and of the speeds a link's time comes from (they
     are read from the theater values, not written in a module)."""
+    cache_path = _code_hash_cache_path()
+    cache = _load_code_hash_cache(cache_path)
+    dirty = False
     digest = hashlib.sha256()
     for name in BUILDER_MODULES:
-        digest.update(f"{name}\n{hashlib.sha256(code_only(text(name))).hexdigest()}\n".encode())
+        source = text(name)
+        raw_hex = hashlib.sha256(source).hexdigest()
+        code_hex = cache.get(raw_hex)
+        if code_hex is None:
+            code_hex = hashlib.sha256(code_only(source)).hexdigest()
+            cache[raw_hex] = code_hex
+            dirty = True
+        digest.update(f"{name}\n{code_hex}\n".encode())
+    if dirty:
+        if len(cache) > 512:
+            # Keep cache file bounded by retaining the latest entries.
+            cache = dict(list(cache.items())[-512:])
+        _save_code_hash_cache(cache_path, cache)
     digest.update(repr((movement.RUN_SPEED, movement.CROUCH_RUN_SPEED, movement.WALK_SPEED)).encode())
     return digest.hexdigest()
 

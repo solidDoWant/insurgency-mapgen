@@ -1148,10 +1148,24 @@ def solid_prop_count(bsp: BSP) -> int:
     return sum(1 for _ in _solid_props(bsp, sky_areas(bsp)))
 
 
+_PROP_SHAPES_CACHE_LOCK: Final = threading.Lock()
+_PROP_SHAPES_CACHE: weakref.WeakKeyDictionary[BSP, dict[str | None, dict[str, Any]]] = weakref.WeakKeyDictionary()
+
+
 def prop_shapes(bsp: BSP, models_root: Path | None) -> dict[str, Any]:
     """The solid props of a map by what their models give: for the static props and for those of entities, how many have
     a ``shape``, how many a model without one (``no_shape``: the game lets everything through them too), and how many no
     model at all (``no_model``). ``missing`` names the models of the last kind with their numbers of props."""
+    root_key = None if models_root is None else str(models_root.resolve())
+    with _PROP_SHAPES_CACHE_LOCK:
+        per_bsp = _PROP_SHAPES_CACHE.get(bsp)
+        if per_bsp is not None and root_key in per_bsp:
+            cached = per_bsp[root_key]
+            return {
+                "static": dict(cached["static"]),
+                "entity": dict(cached["entity"]),
+                "missing": dict(cached["missing"]),
+            }
     shapes: dict[tuple[str, bool], str] = {}
     missing: dict[str, int] = {}
     sky = sky_areas(bsp)
@@ -1165,15 +1179,29 @@ def prop_shapes(bsp: BSP, models_root: Path | None) -> dict[str, Any]:
             key = (model, prop.solidity == SOLID_BBOX)
             if key not in shapes:
                 pieces = (_hull_box if key[1] else _physics_pieces)(bsp, models_root, model)
-                known = (models_root is not None and _model_file(models_root, model, ".mdl") is not None) or (
-                    _packed_model(bsp, model, ".mdl") is not None
-                )
-                shapes[key] = "shape" if pieces else "no_shape" if known else "no_model"
+                if pieces:
+                    shapes[key] = "shape"
+                else:
+                    known = (models_root is not None and _model_file(models_root, model, ".mdl") is not None) or (
+                        _packed_model(bsp, model, ".mdl") is not None
+                    )
+                    shapes[key] = "no_shape" if known else "no_model"
             counts[shapes[key]] += 1
             if shapes[key] == "no_model":
                 missing[model] = missing.get(model, 0) + 1
         report[kind] = counts
-    return {**report, "missing": dict(sorted(missing.items()))}
+    result = {**report, "missing": dict(sorted(missing.items()))}
+    with _PROP_SHAPES_CACHE_LOCK:
+        per_bsp = _PROP_SHAPES_CACHE.get(bsp)
+        if per_bsp is None:
+            per_bsp = {}
+            _PROP_SHAPES_CACHE[bsp] = per_bsp
+        per_bsp[root_key] = {
+            "static": dict(result["static"]),
+            "entity": dict(result["entity"]),
+            "missing": dict(result["missing"]),
+        }
+    return result
 
 
 def _see_through_faces(
