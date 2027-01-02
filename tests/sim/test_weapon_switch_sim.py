@@ -111,14 +111,20 @@ def test_real_weapon_switch_put_away_draw_and_first_draw() -> None:
     assert bool(out1.agents.weapon.racked[0, 0])
     assert bool(out1.agents.weapon.other_slot_racked[0, 0])
 
-    # 2. Switch back M9 -> AKM (AKM already racked): put_away(M9) + draw(AKM).
+    # 2. Once draw finishes, switch back M9 -> AKM (AKM already racked): put_away(M9) + draw(AKM).
+    ready1 = out1.agents._replace(
+        weapon=out1.agents.weapon._replace(draw_timer=jnp.zeros_like(out1.agents.weapon.draw_timer))
+    )
     to_pri = _zero_combat(1, 2)._replace(switch_slot=jnp.asarray([[0, NO_INDEX]], dtype=jnp.int8))
-    out2 = step_ballistics(jax.random.PRNGKey(2), out1.agents, state.perception, to_pri, tables, config)
+    out2 = step_ballistics(jax.random.PRNGKey(2), ready1, state.perception, to_pri, tables, config)
     expected_back = m9_sw["put_away"] + akm_sw["draw"]
     np.testing.assert_allclose(float(out2.agents.weapon.draw_timer[0, 0]), expected_back, atol=1e-5)
 
-    # 3. Second switch AKM -> M9 (M9 now racked): put_away(AKM) + draw(M9) (NOT first_draw).
-    out3 = step_ballistics(jax.random.PRNGKey(3), out2.agents, state.perception, to_sec, tables, config)
+    # 3. Once draw finishes, second switch AKM -> M9 (M9 now racked): put_away(AKM) + draw(M9) (NOT first_draw).
+    ready2 = out2.agents._replace(
+        weapon=out2.agents.weapon._replace(draw_timer=jnp.zeros_like(out2.agents.weapon.draw_timer))
+    )
+    out3 = step_ballistics(jax.random.PRNGKey(3), ready2, state.perception, to_sec, tables, config)
     expected_second = akm_sw["put_away"] + m9_sw["draw"]
     np.testing.assert_allclose(float(out3.agents.weapon.draw_timer[0, 0]), expected_second, atol=1e-5)
     assert expected_second < expected_first
@@ -239,13 +245,16 @@ def test_coop_bot_draw_rate_scales_draw_not_put_away_for_defenders() -> None:
         atol=1e-5,
     )
 
-    # Switch to knife: gun put_away + knife draw / rate.
+    # Once draw finishes, switch to knife: gun put_away + knife draw / rate.
+    ready_first = out_first.agents._replace(
+        weapon=out_first.agents.weapon._replace(draw_timer=jnp.zeros_like(out_first.agents.weapon.draw_timer))
+    )
     both_to_knife = _zero_combat(1, 2)._replace(
         switch_slot=jnp.asarray([[WEAPON_SLOT_KNIFE, WEAPON_SLOT_KNIFE]], dtype=jnp.int8)
     )
     out_knife = step_ballistics(
         jax.random.PRNGKey(22),
-        out_first.agents,
+        ready_first,
         state.perception,
         both_to_knife,
         tables,

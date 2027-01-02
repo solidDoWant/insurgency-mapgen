@@ -215,8 +215,11 @@ def test_slot_swap_preserves_partial_spare_mags_without_repacking() -> None:
     assert np.array_equal(np.asarray(out_sec.agents.weapon.spare_mags[0, 0, :3]), np.asarray([7, 5, 0]))
     assert np.array_equal(np.asarray(out_sec.agents.weapon.other_slot_spare_mags[0, 0, :3]), np.asarray([10, 10, 10]))
 
+    ready_sec = out_sec.agents._replace(
+        weapon=out_sec.agents.weapon._replace(draw_timer=jnp.zeros_like(out_sec.agents.weapon.draw_timer))
+    )
     to_pri = _zero_combat(1, 2)._replace(switch_slot=jnp.asarray([[0, NO_INDEX]], dtype=jnp.int8))
-    out_pri = step_ballistics(jax.random.PRNGKey(12), out_sec.agents, state.perception, to_pri, tables, config)
+    out_pri = step_ballistics(jax.random.PRNGKey(12), ready_sec, state.perception, to_pri, tables, config)
     assert int(out_pri.agents.weapon.slot[0, 0]) == 0
     assert int(out_pri.agents.weapon.ammo_in_clip[0, 0]) == 15
     assert int(out_pri.agents.weapon.ammo_reserve[0, 0]) == 30
@@ -342,9 +345,14 @@ def test_training_env_policy_orders_switch_slot_and_toggle_light() -> None:
         assert int(state1.agents.weapon.slot[int(no_other_lanes[0]), 0]) == 0
         assert bool(state1.gear.light_on[int(no_light_lanes[0]), 0]) is False
 
-        # Order switch back to slot 0 (4-way choice 1 -> channel 15) and weapon light OFF (channel 18 = -1.0).
+        # After draw finishes, order switch back to slot 0 (choice 1 -> ch 15) and weapon light OFF (ch 18 = -1.0).
+        state1_ready = state1._replace(
+            agents=state1.agents._replace(
+                weapon=state1.agents.weapon._replace(draw_timer=jnp.zeros_like(state1.agents.weapon.draw_timer))
+            )
+        )
         act_off = jnp.zeros((batch_size, FLAT_ACTION_DIM), dtype=jnp.float32).at[:, 15].set(1.0).at[:, 18].set(-1.0)
-        state2, out2 = step_fn(jax.random.PRNGKey(42), state1, act_off, map_spec.tables)
+        state2, out2 = step_fn(jax.random.PRNGKey(42), state1_ready, act_off, map_spec.tables)
         assert state2.gear is not None
         assert int(state2.agents.weapon.slot[lane, 0]) == 0
         assert float(out2.obs[lane, 20]) == 0.0
@@ -392,8 +400,17 @@ def test_pfsp_training_env_switches_slot_and_toggles_light() -> None:
     assert bool(carry1.env_state.gear.light_on[lane, 0]) is True
     assert float(out1.obs[lane, 30]) == 1.0
 
+    carry1_ready = carry1._replace(
+        env_state=carry1.env_state._replace(
+            agents=carry1.env_state.agents._replace(
+                weapon=carry1.env_state.agents.weapon._replace(
+                    draw_timer=jnp.zeros_like(carry1.env_state.agents.weapon.draw_timer)
+                )
+            )
+        )
+    )
     act_off = jnp.zeros((cfg.batch_size, FLAT_ACTION_DIM), dtype=jnp.float32).at[:, 15].set(1.0).at[:, 18].set(-1.0)
-    carry2, out2 = step_fn(jax.random.PRNGKey(52), carry1, act_off, map_spec.tables)
+    carry2, out2 = step_fn(jax.random.PRNGKey(52), carry1_ready, act_off, map_spec.tables)
     assert carry2.env_state.gear is not None
     assert int(carry2.env_state.agents.weapon.slot[lane, 0]) == 0
     assert bool(carry2.env_state.gear.light_on[lane, 0]) is False

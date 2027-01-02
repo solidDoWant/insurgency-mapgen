@@ -1060,8 +1060,10 @@ def _resolve_slot_swap(
 
     Maintains the invariant that ``weapon_id`` holds slot 0 (primary) whenever ``slot`` is 0 or 2 (knife),
     and holds slot 1 (secondary) whenever ``slot`` is 1, with ``other_slot_weapon_id`` holding the
-    opposite firearm slot. Knife orders arriving while ``hands_busy`` (grenade throw/cook) are ignored
-    without latching, and kits without a melee weapon (``wt.has_melee == False``) cannot switch to knife.
+    opposite firearm slot. New switch requests arriving while a weapon draw/deploy timer is active
+    (``draw_timer > 0``) are ignored so the current draw commits to completion. Knife orders arriving
+    while ``hands_busy`` (grenade throw/cook) are ignored without latching, and kits without a melee
+    weapon (``wt.has_melee == False``) cannot switch to knife.
     """
     agent_has_melee = (
         jnp.ones_like(valid_alive, dtype=jnp.bool_)
@@ -1069,8 +1071,13 @@ def _resolve_slot_swap(
         else jnp.broadcast_to(jnp.asarray(wt.has_melee, dtype=jnp.bool_), valid_alive.shape)
     )
     blocked_knife_switch = (action.switch_slot == jnp.int8(WEAPON_SLOT_KNIFE)) & (hands_busy | (~agent_has_melee))
+    draw_in_progress = w.draw_timer > jnp.float32(0.0)
     raw_switch = (
-        valid_alive & (action.switch_slot >= jnp.int8(0)) & (action.switch_slot != w.slot) & (~blocked_knife_switch)
+        valid_alive
+        & (action.switch_slot >= jnp.int8(0))
+        & (action.switch_slot != w.slot)
+        & (~blocked_knife_switch)
+        & (~draw_in_progress)
     )
     to_knife = (action.switch_slot == jnp.int8(WEAPON_SLOT_KNIFE)) & (~hands_busy) & agent_has_melee
     from_knife = w.slot == jnp.int8(WEAPON_SLOT_KNIFE)
@@ -1396,7 +1403,9 @@ def _update_weapon_lifecycle(
     )
     new_racked = jnp.where(wants_switch & (~is_knife), jnp.bool_(True), w_swapped.racked)
 
-    draw_timer = jnp.where(wants_switch, switch_draw_time, jnp.maximum(w.draw_timer - dt, jnp.float32(0.0)))
+    raw_draw_timer = jnp.where(w.draw_timer > jnp.float32(0.0), w.draw_timer - dt, jnp.float32(0.0))
+    draw_timer_ticked = jnp.where(raw_draw_timer > jnp.float32(_TIMER_EPS), raw_draw_timer, jnp.float32(0.0))
+    draw_timer = jnp.where(wants_switch, switch_draw_time, draw_timer_ticked)
     raw_fire_cd = jnp.where(w.fire_cooldown > jnp.float32(0.0), w.fire_cooldown - dt, jnp.float32(0.0))
     fire_cd_ticked = jnp.where(raw_fire_cd > jnp.float32(_TIMER_EPS), raw_fire_cd, jnp.float32(0.0))
     melee_cd_ticked = jnp.maximum(w.melee_cooldown - dt, jnp.float32(0.0))

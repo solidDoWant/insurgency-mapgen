@@ -497,11 +497,16 @@ def test_flat_action_switch_slot_and_light_on() -> None:
     np.testing.assert_allclose(float(out1.obs[0, 0, 29]), 0.0, atol=1e-5)
     np.testing.assert_allclose(float(out1.obs[0, 0, 30]), 1.0, atol=1e-5)
 
-    # 4-way weapon_slot choice 1 (idx 15) -> switch back to slot 0; action idx 18 <= 0 -> light OFF.
+    # Once draw finishes, 4-way weapon_slot choice 1 (idx 15) -> switch back to slot 0; action idx 18 <= 0 -> light OFF.
+    s1_ready = s1._replace(
+        agents=s1.agents._replace(
+            weapon=s1.agents.weapon._replace(draw_timer=jnp.zeros_like(s1.agents.weapon.draw_timer))
+        )
+    )
     flat_to_pri = jnp.zeros((1, FLAT_ACTION_DIM), dtype=jnp.float32).at[0, 15].set(1.0).at[0, 18].set(-0.5)
     act_pri = decode_flat_action(flat_to_pri, 1, 2, controlled_agent=0)
     assert int(act_pri.combat.switch_slot[0, 0]) == 0
-    s2, out2 = sim_step(jax.random.PRNGKey(11), s1, act_pri, tables, cfg, max_ticks=100)
+    s2, out2 = sim_step(jax.random.PRNGKey(11), s1_ready, act_pri, tables, cfg, max_ticks=100)
     assert int(s2.agents.weapon.slot[0, 0]) == 0
     assert int(s2.agents.weapon.weapon_id[0, 0]) == 0
     assert int(s2.agents.weapon.ammo_in_clip[0, 0]) == 17
