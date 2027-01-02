@@ -70,6 +70,8 @@ def test_obs_kernel_source_cxx_syntax_check(tmp_path: Path) -> None:
     """Syntax-check ``CUDA_OBS_AGENTS_SOURCE`` with the host C++ compiler using minimal CUDA stubs."""
     compiler = detect_cxx_compiler()
     assert compiler is not None
+    if any("zig" in part for part in compiler):
+        pytest.skip("zig c++ cache rename is incompatible with -fsyntax-only; NVRTC compiles on GPU hosts")
     stub = """
 #define __device__
 #define __global__
@@ -316,12 +318,12 @@ def test_cuda_ffi_obs_agents_edge_cases_gpu_parity(l0_only: bool) -> None:
     caps = BucketCaps(
         areas=4,
         edges=8,
-        doors=0,
-        breakables=0,
+        doors=1,
+        breakables=1,
         agents=num_agents,
-        ordnance=0,
-        smoke=0,
-        fire=0,
+        ordnance=1,
+        smoke=1,
+        fire=1,
         rays=0,
         pickups=0,
     )

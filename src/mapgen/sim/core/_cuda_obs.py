@@ -140,7 +140,6 @@ def _build_obs_constants_header() -> str:
         f"static constexpr int32_t K_WEAPON_SLOT_KNIFE = {int(WEAPON_SLOT_KNIFE)};",
         f"static constexpr int32_t K_NUM_ORD_KINDS = {int(NUM_ORD_KINDS)};",
         f"static constexpr int32_t K_ORD_NONE = {int(ORD_NONE)};",
-        f"static constexpr int32_t K_ORD_FRAG = {int(ORD_FRAG)};",
         f"static constexpr int32_t K_ORD_INCENDIARY = {int(ORD_INCENDIARY)};",
         f"static constexpr int32_t K_ORD_C4 = {int(ORD_C4)};",
         f"static constexpr int32_t K_ORD_ROCKET = {int(ORD_ROCKET)};",
