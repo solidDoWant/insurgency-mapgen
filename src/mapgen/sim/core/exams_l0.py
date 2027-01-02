@@ -752,7 +752,12 @@ def make_l0_combat_env_from_map_spec(
         "scatter_enemies": scatter_enemies,
     }
 
-    def reset_fn(key: PRNGKey, params: Any) -> tuple[SimState, jax.Array]:
+    def _reset_impl(
+        key: PRNGKey,
+        params: Any,
+        *,
+        active_lanes: jax.Array | None = None,
+    ) -> tuple[SimState, jax.Array]:
         k_base, k_combat = jax.random.split(key)
         tables, reposition_kwargs, force_occ = _resolve_combat_reset_params(
             params,
@@ -785,6 +790,7 @@ def make_l0_combat_env_from_map_spec(
             force_occluded_mask=force_occ,
             compute_obs=False,
             scripted_viewer_mask=l0_scripted_mask,
+            active_lanes=active_lanes,
             **reposition_kwargs,
         )
         if enable_pickups:
@@ -823,6 +829,12 @@ def make_l0_combat_env_from_map_spec(
             include_pickup_obs=enable_pickups,
         )
         return combat_state, ctrl_obs
+
+    def reset_fn(key: PRNGKey, params: Any) -> tuple[SimState, jax.Array]:
+        return _reset_impl(key, params, active_lanes=None)
+
+    def _masked_reset_fn(key: PRNGKey, params: Any, reset_mask: jax.Array) -> tuple[SimState, jax.Array]:
+        return _reset_impl(key, params, active_lanes=reset_mask)
 
     def _step_with_ordered_utility(
         key: PRNGKey,
@@ -953,7 +965,7 @@ def make_l0_combat_env_from_map_spec(
     _raw_step._step_with_ordered_utility = _step_with_ordered_utility  # ty: ignore[missing-attribute]
 
     step_fn: StepFn[SimState, jax.Array, SimStaticTables] = (
-        auto_reset_step(_raw_step, reset_fn) if auto_reset else _raw_step
+        auto_reset_step(_raw_step, reset_fn, masked_reset_fn=_masked_reset_fn) if auto_reset else _raw_step
     )
     return spec, reset_fn, step_fn
 

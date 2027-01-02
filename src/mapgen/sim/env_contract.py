@@ -234,6 +234,7 @@ class AutoResetStep[StateT, ObsT, ActionT, ParamsT]:
     reset_fn: ResetFn[Any, ObsT, ParamsT]
     select_state_fn: Callable[[jax.Array, Any, StateT], StateT] | None = None
     extract_state_fn: Callable[[StateT], Any] | None = None
+    masked_reset_fn: Callable[[PRNGKey, ParamsT, jax.Array], tuple[Any, ObsT]] | None = None
 
     def __call__(self, key: PRNGKey, state: StateT, action: ActionT, params: ParamsT) -> tuple[StateT, StepOut]:
         step_key, reset_key = jax.random.split(key)
@@ -245,7 +246,11 @@ class AutoResetStep[StateT, ObsT, ActionT, ParamsT]:
         final_obs = step_out.obs
 
         def _do_reset() -> tuple[StateT, Any]:
-            reset_state, reset_obs = self.reset_fn(reset_key, params)
+            reset_state, reset_obs = (
+                self.reset_fn(reset_key, params)
+                if self.masked_reset_fn is None
+                else self.masked_reset_fn(reset_key, params, reset_mask)
+            )
             next_s = (
                 _select_by_mask(reset_mask, reset_state, stepped_state)
                 if self.select_state_fn is None
@@ -274,6 +279,8 @@ class AutoResetStep[StateT, ObsT, ActionT, ParamsT]:
 def auto_reset_step[StateT, ObsT, ActionT, ParamsT](
     step_fn: StepFn[StateT, ActionT, ParamsT],
     reset_fn: ResetFn[StateT, ObsT, ParamsT],
+    *,
+    masked_reset_fn: Callable[[PRNGKey, ParamsT, jax.Array], tuple[StateT, ObsT]] | None = None,
 ) -> AutoResetStep[StateT, ObsT, ActionT, ParamsT]:
     """Wrap ``step_fn`` so lanes with ``reset_mask`` True are reset on device with zero bleed.
 
@@ -285,7 +292,7 @@ def auto_reset_step[StateT, ObsT, ActionT, ParamsT](
     skipped on ticks where zero lanes terminated or truncated while preserving identical PRNG
     key splitting and exact output parity.
     """
-    return AutoResetStep(raw_step_fn=step_fn, reset_fn=reset_fn)
+    return AutoResetStep(raw_step_fn=step_fn, reset_fn=reset_fn, masked_reset_fn=masked_reset_fn)
 
 
 DEFAULT_HARD_STATE_MAX_SNAPSHOTS: Final[int] = 32

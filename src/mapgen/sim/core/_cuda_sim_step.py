@@ -33,6 +33,7 @@ from mapgen.sim.core._cuda_ffi import (
 )
 from mapgen.sim.core.state import (
     DOOR_INTERACT_RANGE,
+    NO_INDEX,
     OUTCOME_ATTACK_WIN,
     OUTCOME_DEFEND_WIN,
     OUTCOME_ONGOING,
@@ -49,10 +50,21 @@ from mapgen.sim.core.state import (
 CUDA_DOORS_BREAKABLES_KERNEL_NAME: Final[str] = "cuda_doors_breakables_kernel"
 CUDA_OUTCOME_REWARD_KERNEL_NAME: Final[str] = "cuda_outcome_reward_kernel"
 CUDA_OBJECTIVES_CORE_KERNEL_NAME: Final[str] = "cuda_objectives_core_kernel"
+CUDA_WAYPOINTS_STEP_KERNEL_NAME: Final[str] = "cuda_waypoints_step_kernel"
 
 _INTERACT_HEIGHT: Final[float] = 36.0
 _OBJ_TIMER_EPS: Final[float] = 1e-5
 _MAX_BLOCK_THREADS: Final[int] = 256
+_WP_REACH_RADIUS: Final[float] = 24.0
+_WP_MAX_Z_DIFF: Final[float] = 96.0
+_WP_MAX_XY_DIST: Final[float] = 600.0
+_WP_SEG_MAX_XY_STEP: Final[float] = 128.0
+_WP_STUCK_MIN_PROGRESS: Final[float] = 48.0
+_WP_STUCK_MIN_Z_PROGRESS: Final[float] = 72.0
+_WP_STUCK_TICKS: Final[int] = 40
+_WP_STUCK_RECOVERED: Final[int] = -1
+_WP_Z_WEIGHT: Final[float] = 2.0
+_WP_DEFAULT_ZONE_RADIUS: Final[float] = 160.0
 
 _CUDA_TYPEDEFS: Final[str] = """typedef signed char int8_t;
 typedef unsigned char uint8_t;
@@ -603,6 +615,240 @@ extern "C" __global__ void cuda_objectives_core_kernel(
 """
 
 CUDA_OBJECTIVES_CORE_SOURCE: Final[str] = _CUDA_TYPEDEFS + _CUDA_OBJECTIVES_CORE_CONSTANTS + _CUDA_OBJECTIVES_CORE_BODY
+
+_CUDA_WAYPOINTS_CONSTANTS: Final[str] = (
+    "\n".join(
+        [
+            f"static constexpr int32_t K_WP_NO_INDEX = {int(NO_INDEX)};",
+            f"static constexpr float K_WP_REACH_R = {_f32_lit(_WP_REACH_RADIUS)};",
+            f"static constexpr float K_WP_MAX_Z_DIFF = {_f32_lit(_WP_MAX_Z_DIFF)};",
+            f"static constexpr float K_WP_MAX_XY_DIST = {_f32_lit(_WP_MAX_XY_DIST)};",
+            f"static constexpr float K_WP_SEG_MAX_XY_SQ = {_f32_lit(_WP_SEG_MAX_XY_STEP * _WP_SEG_MAX_XY_STEP)};",
+            f"static constexpr float K_WP_STUCK_MIN_XY = {_f32_lit(_WP_STUCK_MIN_PROGRESS)};",
+            f"static constexpr float K_WP_STUCK_MIN_Z = {_f32_lit(_WP_STUCK_MIN_Z_PROGRESS)};",
+            f"static constexpr int32_t K_WP_STUCK_TICKS = {int(_WP_STUCK_TICKS)};",
+            f"static constexpr int32_t K_WP_STUCK_RECOVERED = {int(_WP_STUCK_RECOVERED)};",
+            f"static constexpr float K_WP_Z_WEIGHT = {_f32_lit(_WP_Z_WEIGHT)};",
+            f"static constexpr float K_WP_DEFAULT_ZONE_R = {_f32_lit(_WP_DEFAULT_ZONE_RADIUS)};",
+        ]
+    )
+    + "\n"
+)
+
+_CUDA_WAYPOINTS_BODY: Final[str] = r"""
+extern "C" __global__ void cuda_waypoints_step_kernel(
+    // Inputs (17)
+    const float* __restrict__ pos,                 // [B*A, 3]
+    const float* __restrict__ prev_pos,            // [B*A, 3] or [1]
+    const uint8_t* __restrict__ alive,             // [B*A]
+    const uint8_t* __restrict__ active_mask,       // [B*A]
+    const int32_t* __restrict__ area_idx,          // [B*A]
+    const int32_t* __restrict__ wp_area_in,        // [B*A]
+    const float* __restrict__ wp_anchor_in,        // [B*A, 3]
+    const int32_t* __restrict__ wp_stuck_in,       // [B*A]
+    const uint8_t* __restrict__ reset_mask,        // [B*A] or [1]
+    const uint8_t* __restrict__ moving_mask,       // [B*A] or [1]
+    const int32_t* __restrict__ stage_in,          // [B]
+    const float* __restrict__ obj_zones,           // [S*C] or [B*S*C]
+    const float* __restrict__ area_centers,        // [AC*3] or [B*AC*3]
+    const int32_t* __restrict__ num_areas,         // [1] or [B]
+    const int32_t* __restrict__ walk_next,         // [WC*WC] or [B*WC*WC]
+    const int32_t* __restrict__ obj_area_idx,      // [OS] or [B*OS] or [1]
+    const uint8_t* __restrict__ obj_area_mask,     // [MS*MC] or [B*MS*MC] or [1]
+    // Outputs (3)
+    int32_t* __restrict__ out_wp_area,             // [B*A]
+    float* __restrict__ out_wp_anchor,             // [B*A, 3]
+    int32_t* __restrict__ out_wp_stuck,            // [B*A]
+    // i32_args (18)
+    int32_t batch_size,
+    int32_t num_agents,
+    int32_t num_stages,
+    int32_t zones_batched,
+    int32_t zones_cols,
+    int32_t area_cap,
+    int32_t centers_batched,
+    int32_t num_areas_batched,
+    int32_t walk_cap,
+    int32_t walk_batched,
+    int32_t obj_area_mode,
+    int32_t obj_area_stages,
+    int32_t area_mask_mode,
+    int32_t area_mask_stages,
+    int32_t area_mask_cap,
+    int32_t has_prev_pos,
+    int32_t has_reset_mask,
+    int32_t has_moving_mask
+) {
+    int32_t b = static_cast<int32_t>(blockIdx.x * blockDim.x + threadIdx.x);
+    if (b >= batch_size) return;
+
+    int32_t st = stage_in[b];
+    int32_t safe_st = (st < 0) ? 0 : ((st >= num_stages) ? (num_stages - 1) : st);
+    int32_t z_off = ((zones_batched != 0) ? (b * num_stages + safe_st) : safe_st) * zones_cols;
+    float ox = obj_zones[z_off + 0];
+    float oy = obj_zones[z_off + 1];
+    float oz = obj_zones[z_off + 2];
+    float zrad = (zones_cols >= 4) ? obj_zones[z_off + 3] : K_WP_DEFAULT_ZONE_R;
+    bool has_obj = isfinite(ox) && isfinite(oy) && isfinite(oz);
+    float sox = has_obj ? ox : 0.0f;
+    float soy = has_obj ? oy : 0.0f;
+    float soz = has_obj ? oz : 0.0f;
+
+    int32_t goal_area = K_WP_NO_INDEX;
+    if (obj_area_mode != 0 && obj_area_stages > 0) {
+        int32_t os = (safe_st < 0) ? 0 : ((safe_st >= obj_area_stages) ? (obj_area_stages - 1) : safe_st);
+        int32_t o_off = (obj_area_mode == 2) ? (b * obj_area_stages + os) : os;
+        int32_t pre = obj_area_idx[o_off];
+        if (pre >= 0 && pre < area_cap) {
+            goal_area = pre;
+        }
+    }
+    const float* c_base = area_centers + ((centers_batched != 0) ? (b * area_cap * 3) : 0);
+    if (goal_area == K_WP_NO_INDEX) {
+        int32_t na = num_areas[(num_areas_batched != 0) ? b : 0];
+        if (na > area_cap) na = area_cap;
+        float best_d2 = 3.402823466e+38f;
+        int32_t best_i = K_WP_NO_INDEX;
+        for (int32_t i = 0; i < na; ++i) {
+            float dx = sox - c_base[i * 3 + 0];
+            float dy = soy - c_base[i * 3 + 1];
+            float dz = K_WP_Z_WEIGHT * (soz - c_base[i * 3 + 2]);
+            float d2 = dx * dx + dy * dy + dz * dz;
+            if (d2 < best_d2) {
+                best_d2 = d2;
+                best_i = i;
+            }
+        }
+        goal_area = best_i;
+    }
+
+    const uint8_t* stage_mask_row = nullptr;
+    bool has_stage_mask = false;
+    if (area_mask_mode != 0 && area_mask_stages > 0 && area_mask_cap > 0) {
+        int32_t ms = (st < 0) ? 0 : ((st >= area_mask_stages) ? (area_mask_stages - 1) : st);
+        int32_t m_off = (area_mask_mode == 2)
+            ? ((b * area_mask_stages + ms) * area_mask_cap)
+            : (ms * area_mask_cap);
+        stage_mask_row = obj_area_mask + m_off;
+        for (int32_t i = 0; i < area_mask_cap; ++i) {
+            if (stage_mask_row[i] != 0u) {
+                has_stage_mask = true;
+                break;
+            }
+        }
+    }
+
+    const int32_t* wn_base = walk_next + ((walk_batched != 0) ? (b * walk_cap * walk_cap) : 0);
+    bool goal_valid = (goal_area >= 0 && goal_area < walk_cap);
+    int32_t a_base = b * num_agents;
+
+    for (int32_t a = 0; a < num_agents; ++a) {
+        int32_t idx = a_base + a;
+        float px = pos[idx * 3 + 0];
+        float py = pos[idx * 3 + 1];
+        float pz = pos[idx * 3 + 2];
+        int32_t cur_a = area_idx[idx];
+
+        bool in_obj = false;
+        if (has_obj) {
+            if (has_stage_mask) {
+                in_obj = (cur_a >= 0 && cur_a < area_mask_cap) && (stage_mask_row[cur_a] != 0u);
+            } else {
+                float dx = px - sox;
+                float dy = py - soy;
+                float dz = pz - soz;
+                in_obj = (sqrtf(dx * dx + dy * dy + dz * dz) <= zrad);
+            }
+        }
+
+        int32_t fresh_wp = K_WP_NO_INDEX;
+        if (has_obj && goal_valid && cur_a >= 0 && cur_a < walk_cap) {
+            int32_t raw = wn_base[cur_a * walk_cap + goal_area];
+            if (raw >= 0 && raw < area_cap) {
+                fresh_wp = raw;
+            }
+        }
+
+        bool reset = (has_reset_mask != 0) && (reset_mask[idx] != 0u);
+        int32_t prev_wp = reset ? K_WP_NO_INDEX : wp_area_in[idx];
+        bool prev_valid = (prev_wp >= 0 && prev_wp < area_cap);
+
+        bool need_new = !prev_valid;
+        if (prev_valid) {
+            float pcx = c_base[prev_wp * 3 + 0];
+            float pcy = c_base[prev_wp * 3 + 1];
+            float pcz = c_base[prev_wp * 3 + 2];
+            float ddx = pcx - px;
+            float ddy = pcy - py;
+            float d_xy = sqrtf(ddx * ddx + ddy * ddy);
+            float dz = fabsf(pcz - pz);
+            float reach_d_xy = d_xy;
+            if (has_prev_pos != 0) {
+                float ppx = prev_pos[idx * 3 + 0];
+                float ppy = prev_pos[idx * 3 + 1];
+                float ppz = prev_pos[idx * 3 + 2];
+                if (isfinite(ppx) && isfinite(ppy) && isfinite(ppz)) {
+                    float sx = px - ppx;
+                    float sy = py - ppy;
+                    float seg_len2 = sx * sx + sy * sy;
+                    float seg_dz = fabsf(pz - ppz);
+                    if (seg_len2 > 1e-6f && seg_len2 <= K_WP_SEG_MAX_XY_SQ && seg_dz <= K_WP_MAX_Z_DIFF) {
+                        float apx = pcx - ppx;
+                        float apy = pcy - ppy;
+                        float t = fminf(fmaxf((apx * sx + apy * sy) / seg_len2, 0.0f), 1.0f);
+                        float cx = ppx + t * sx;
+                        float cy = ppy + t * sy;
+                        float rdx = pcx - cx;
+                        float rdy = pcy - cy;
+                        reach_d_xy = sqrtf(rdx * rdx + rdy * rdy);
+                    }
+                }
+            }
+            if (reach_d_xy < K_WP_REACH_R || dz > K_WP_MAX_Z_DIFF || d_xy > K_WP_MAX_XY_DIST) {
+                need_new = true;
+            }
+        }
+
+        bool live = (active_mask[idx] != 0u) && (alive[idx] != 0u) && has_obj;
+        bool moving = (has_moving_mask == 0) || (moving_mask[idx] != 0u);
+
+        float anx = wp_anchor_in[idx * 3 + 0];
+        float any = wp_anchor_in[idx * 3 + 1];
+        float anz = wp_anchor_in[idx * 3 + 2];
+        bool anchor_valid = isfinite(anx) && isfinite(any) && isfinite(anz);
+        bool made_progress = false;
+        if (anchor_valid) {
+            float pdx = px - anx;
+            float pdy = py - any;
+            float pdz = fabsf(pz - anz);
+            made_progress = (sqrtf(pdx * pdx + pdy * pdy) >= K_WP_STUCK_MIN_XY) || (pdz >= K_WP_STUCK_MIN_Z);
+        }
+
+        int32_t prev_stuck = wp_stuck_in[idx];
+        bool already_rec = (prev_stuck < 0);
+        bool clear_rec = (!live) || reset || (!anchor_valid) || made_progress;
+        bool still_rec = already_rec && (!clear_rec);
+
+        bool paused = in_obj || (!moving);
+        bool can_count = live && (!need_new) && (!still_rec) && (!paused) && (!made_progress) && anchor_valid &&
+                         (prev_wp != cur_a);
+        int32_t cand_stuck = can_count ? ((prev_stuck > 0 ? prev_stuck : 0) + 1) : 0;
+        bool stuck_trig = can_count && (cand_stuck >= K_WP_STUCK_TICKS);
+
+        int32_t recover_wp = (cur_a >= 0 && cur_a < area_cap) ? cur_a : fresh_wp;
+        int32_t next_wp = stuck_trig ? recover_wp : (need_new ? fresh_wp : prev_wp);
+        out_wp_area[idx] = live ? next_wp : K_WP_NO_INDEX;
+        out_wp_stuck[idx] = (stuck_trig || still_rec) ? K_WP_STUCK_RECOVERED : cand_stuck;
+
+        bool keep_anchor = (can_count && (!stuck_trig)) || still_rec;
+        out_wp_anchor[idx * 3 + 0] = keep_anchor ? anx : px;
+        out_wp_anchor[idx * 3 + 1] = keep_anchor ? any : py;
+        out_wp_anchor[idx * 3 + 2] = keep_anchor ? anz : pz;
+    }
+}
+"""
+
+CUDA_WAYPOINTS_STEP_SOURCE: Final[str] = _CUDA_TYPEDEFS + _CUDA_WAYPOINTS_CONSTANTS + _CUDA_WAYPOINTS_BODY
 
 
 @dataclass(frozen=True)
@@ -1182,6 +1428,99 @@ def cuda_objectives_core_step(  # noqa: PLR0917
     )
 
 
+def cuda_waypoints_step(
+    agents: AgentState,
+    tables: SimStaticTables,
+    stage: jax.Array,
+    *,
+    reset_mask: jax.Array | None = None,
+    prev_pos: jax.Array | None = None,
+    moving_mask: jax.Array | None = None,
+) -> tuple[jax.Array, jax.Array, jax.Array]:
+    """Advance per-agent held nav waypoints and stuck-recovery state in one CUDA FFI kernel."""
+    batch_size, num_agents = int(agents.alive.shape[0]), int(agents.alive.shape[1])
+    total_agents = batch_size * num_agents
+    zones = tables.objective_zones
+    assert zones is not None
+    num_stages = int(zones.shape[1] if zones.ndim == 3 else zones.shape[0])
+    zones_batched = 1 if zones.ndim == 3 else 0
+    zones_cols = int(zones.shape[-1])
+    centers = tables.area_centers
+    area_cap = int(centers.shape[-2])
+    centers_batched = 1 if centers.ndim == 3 else 0
+    num_areas_arr = jnp.asarray(tables.num_areas, dtype=jnp.int32).reshape(-1)
+    num_areas_batched = 1 if num_areas_arr.size >= batch_size and jnp.asarray(tables.num_areas).ndim >= 1 else 0
+    walk_cap = int(tables.walk_next.shape[-1])
+    walk_batched = 1 if tables.walk_next.ndim == 3 else 0
+
+    if tables.objective_area_idx is not None and int(tables.objective_area_idx.shape[-1]) > 0:
+        obj_area_mode = 2 if tables.objective_area_idx.ndim == 2 else 1
+        obj_area_stages = int(tables.objective_area_idx.shape[-1])
+        obj_area_flat = tables.objective_area_idx.astype(jnp.int32).reshape(-1)
+    else:
+        obj_area_mode, obj_area_stages = 0, 0
+        obj_area_flat = jnp.zeros((1,), dtype=jnp.int32)
+
+    am_mode, am_stages, am_cap, am_flat, _, _, _ = _prepare_obj_mask_and_resupply_buffers(tables)
+    dummy_u8 = jnp.zeros((1,), dtype=jnp.uint8)
+    dummy_f32 = jnp.zeros((1,), dtype=jnp.float32)
+
+    block = 64
+    grid = (batch_size + block - 1) // block
+    launcher = make_cuda_ffi_call(
+        CUDA_WAYPOINTS_STEP_SOURCE,
+        CUDA_WAYPOINTS_STEP_KERNEL_NAME,
+        (
+            jax.ShapeDtypeStruct((total_agents,), jnp.int32),
+            jax.ShapeDtypeStruct((total_agents, 3), jnp.float32),
+            jax.ShapeDtypeStruct((total_agents,), jnp.int32),
+        ),
+        grid=grid,
+        block=block,
+        i32_args=(
+            batch_size,
+            num_agents,
+            num_stages,
+            zones_batched,
+            zones_cols,
+            area_cap,
+            centers_batched,
+            num_areas_batched,
+            walk_cap,
+            walk_batched,
+            obj_area_mode,
+            obj_area_stages,
+            am_mode,
+            am_stages,
+            am_cap,
+            1 if prev_pos is not None else 0,
+            1 if reset_mask is not None else 0,
+            1 if moving_mask is not None else 0,
+        ),
+    )
+    wp_idx, wp_anchor, wp_stuck = launcher(
+        agents.pos.astype(jnp.float32).reshape(total_agents, 3),
+        prev_pos.astype(jnp.float32).reshape(total_agents, 3) if prev_pos is not None else dummy_f32,
+        agents.alive.astype(jnp.uint8).reshape(total_agents),
+        agents.active_mask.astype(jnp.uint8).reshape(total_agents),
+        agents.area_idx.astype(jnp.int32).reshape(total_agents),
+        agents.waypoint_area_idx.astype(jnp.int32).reshape(total_agents),
+        agents.waypoint_anchor_pos.astype(jnp.float32).reshape(total_agents, 3),
+        agents.waypoint_stuck_ticks.astype(jnp.int32).reshape(total_agents),
+        reset_mask.astype(jnp.uint8).reshape(total_agents) if reset_mask is not None else dummy_u8,
+        moving_mask.astype(jnp.uint8).reshape(total_agents) if moving_mask is not None else dummy_u8,
+        stage.astype(jnp.int32).reshape(batch_size),
+        zones.astype(jnp.float32).reshape(-1),
+        centers.astype(jnp.float32).reshape(-1),
+        num_areas_arr,
+        tables.walk_next.astype(jnp.int32).reshape(-1),
+        obj_area_flat,
+        am_flat,
+    )
+    ba = (batch_size, num_agents)
+    return wp_idx.reshape(ba), wp_anchor.reshape(*ba, 3), wp_stuck.reshape(ba)
+
+
 __all__ = [
     "CUDA_DOORS_BREAKABLES_KERNEL_NAME",
     "CUDA_DOORS_BREAKABLES_SOURCE",
@@ -1189,8 +1528,11 @@ __all__ = [
     "CUDA_OBJECTIVES_CORE_SOURCE",
     "CUDA_OUTCOME_REWARD_KERNEL_NAME",
     "CUDA_OUTCOME_REWARD_SOURCE",
+    "CUDA_WAYPOINTS_STEP_KERNEL_NAME",
+    "CUDA_WAYPOINTS_STEP_SOURCE",
     "CudaPipelineBuilder",
     "cuda_doors_breakables_step",
     "cuda_objectives_core_step",
     "cuda_outcome_reward_step",
+    "cuda_waypoints_step",
 ]

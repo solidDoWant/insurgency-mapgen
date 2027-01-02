@@ -33,6 +33,8 @@ from mapgen.sim.core._cuda_sim_step import (
     CUDA_OBJECTIVES_CORE_SOURCE,
     CUDA_OUTCOME_REWARD_KERNEL_NAME,
     CUDA_OUTCOME_REWARD_SOURCE,
+    CUDA_WAYPOINTS_STEP_KERNEL_NAME,
+    CUDA_WAYPOINTS_STEP_SOURCE,
     CudaPipelineBuilder,
     cuda_doors_breakables_step,
     cuda_outcome_reward_step,
@@ -55,11 +57,13 @@ from mapgen.sim.core.state import (
     TEAM_SECURITY,
     WEAPON_SLOT_KNIFE,
     BucketCaps,
+    GearToggleState,
     SimConfig,
     SimStaticTables,
     init_empty_state,
 )
 from mapgen.sim.core.step import _outcome_reward
+from mapgen.sim.core.step_waypoints import advance_waypoint_state
 
 
 def _compile_cpu_kernel(
@@ -842,3 +846,193 @@ def test_cuda_objectives_core_cpp_cpu_parity(  # noqa: PLR0915
         np.asarray(got.agents.weapon.ammo_reserve), np.asarray(ref.agents.weapon.ammo_reserve)
     )
     np.testing.assert_array_equal(np.asarray(got.agents.resupply_count), np.asarray(ref.agents.resupply_count))
+
+
+@pytest.mark.skipif(shutil.which("g++") is None, reason="g++ unavailable")
+@pytest.mark.parametrize("is_night", [False, True])
+@pytest.mark.parametrize("enable_glare", [False, True])
+def test_cuda_perception_pipeline_gear_and_active_lanes_parity(
+    perception_pipeline_cpu_harness: tuple[ctypes.CDLL, Any, dict[str, Any]],
+    monkeypatch: pytest.MonkeyPatch,
+    is_night: bool,
+    enable_glare: bool,
+) -> None:
+    """Verify bit-exact parity of the 4-stage perception pipeline with ``gear`` and ``active_lanes``."""
+    _lib, set_launch, fns = perception_pipeline_cpu_harness
+    monkeypatch.setattr(
+        "mapgen.sim.core._cuda_perception.make_cuda_ffi_pipeline",
+        _make_fake_pipeline_launcher(set_launch, fns),
+    )
+
+    batch, num_agents, area_cap = 3, 5, 6
+    caps = BucketCaps(agents=num_agents, areas=area_cap, rays=0)
+    config = SimConfig(
+        caps=caps,
+        enable_rays=False,
+        is_night_map=is_night,
+        enable_low_light=True,
+        enable_glare=enable_glare,
+    )
+    state = init_empty_state(jax.random.PRNGKey(31), batch, caps)
+    rng = np.random.default_rng(88)
+    pos = rng.uniform(-250.0, 250.0, size=(batch, num_agents, 3)).astype(np.float32)
+    pos[..., 2] = 0.0
+    agents = state.agents._replace(
+        pos=jnp.asarray(pos),
+        yaw=jnp.asarray(rng.uniform(-180.0, 180.0, size=(batch, num_agents)), dtype=jnp.float32),
+        pitch=jnp.asarray(rng.uniform(-20.0, 20.0, size=(batch, num_agents)), dtype=jnp.float32),
+        alive=jnp.ones((batch, num_agents), dtype=jnp.bool_),
+        active_mask=jnp.ones((batch, num_agents), dtype=jnp.bool_),
+        area_idx=jnp.asarray(rng.integers(0, area_cap, size=(batch, num_agents)), dtype=jnp.int32),
+    )
+    # Lane 0: lights/lasers/NVG active; Lane 1: all gear off (fast path); Lane 2: mixed
+    light_on = np.zeros((batch, num_agents), dtype=bool)
+    light_on[0, [0, 2]] = True
+    light_on[2, 1] = True
+    laser_on = np.zeros((batch, num_agents), dtype=bool)
+    laser_on[0, 1] = True
+    laser_on[2, 3] = True
+    nvg_on = np.zeros((batch, num_agents), dtype=bool)
+    nvg_on[0, 3] = True
+    gear = GearToggleState(
+        light_on=jnp.asarray(light_on),
+        laser_on=jnp.asarray(laser_on),
+        nvg_on=jnp.asarray(nvg_on),
+        has_light=jnp.ones((batch, num_agents), dtype=jnp.bool_),
+        has_laser=jnp.ones((batch, num_agents), dtype=jnp.bool_),
+        has_nvg=jnp.ones((batch, num_agents), dtype=jnp.bool_),
+    )
+    tables = SimStaticTables(
+        area_centers=jnp.zeros((area_cap, 3), dtype=jnp.float32),
+        area_rects=jnp.zeros((area_cap, 4), dtype=jnp.float32),
+        area_heights=jnp.zeros((area_cap, 2), dtype=jnp.float32),
+        edge_src=jnp.zeros((4,), dtype=jnp.int32),
+        edge_dst=jnp.zeros((4,), dtype=jnp.int32),
+        edge_flags=jnp.zeros((4,), dtype=jnp.int16),
+        walk_next=jnp.zeros((area_cap, area_cap), dtype=jnp.int32),
+        walk_dist=jnp.zeros((area_cap, area_cap), dtype=jnp.float32),
+        num_areas=jnp.int32(area_cap),
+        num_edges=jnp.int32(4),
+        num_doors=jnp.int32(0),
+        num_breakables=jnp.int32(0),
+        sight_table=jnp.ones((area_cap, area_cap), dtype=jnp.bool_),
+        area_light=jnp.asarray(rng.uniform(0.0, 250.0, size=(area_cap,)), dtype=jnp.float32),
+    )
+
+    key = jax.random.PRNGKey(91)
+    ref = step_perception(key, agents, state.perception, state.world, tables, config, gear=gear, use_pallas=False)
+    monkeypatch.setattr("mapgen.sim.core.sight.cuda_ffi_available", lambda: True)
+    got = step_perception(key, agents, state.perception, state.world, tables, config, gear=gear)
+    np.testing.assert_array_equal(np.asarray(got.sight_matrix), np.asarray(ref.sight_matrix))
+    np.testing.assert_array_equal(np.asarray(got.held_look_ok), np.asarray(ref.held_look_ok))
+    np.testing.assert_array_equal(np.asarray(got.held_look_ttl), np.asarray(ref.held_look_ttl))
+
+    # Verify active_lanes masking matches ref on active lanes (lanes 0 & 2) while skipping lane 1.
+    active_lanes = jnp.asarray([True, False, True], dtype=jnp.bool_)
+    got_masked = step_perception(
+        key, agents, state.perception, state.world, tables, config, gear=gear, active_lanes=active_lanes
+    )
+    for b_idx in (0, 2):
+        np.testing.assert_array_equal(np.asarray(got_masked.sight_matrix[b_idx]), np.asarray(ref.sight_matrix[b_idx]))
+        np.testing.assert_array_equal(np.asarray(got_masked.held_look_ok[b_idx]), np.asarray(ref.held_look_ok[b_idx]))
+
+
+@pytest.fixture(scope="module")
+def waypoints_cpu_harness(tmp_path_factory: pytest.TempPathFactory) -> tuple[ctypes.CDLL, Any, Any, Any]:
+    return _compile_cpu_kernel(
+        tmp_path_factory,
+        "waypoints_step_cpu",
+        CUDA_WAYPOINTS_STEP_SOURCE,
+        CUDA_WAYPOINTS_STEP_KERNEL_NAME,
+    )
+
+
+@pytest.mark.skipif(shutil.which("g++") is None, reason="g++ unavailable")
+@pytest.mark.parametrize("batched", [False, True])
+@pytest.mark.parametrize("use_precomputed_goal", [False, True])
+def test_cuda_waypoints_step_cpp_cpu_parity(
+    waypoints_cpu_harness: tuple[ctypes.CDLL, Any, Any, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    batched: bool,
+    use_precomputed_goal: bool,
+) -> None:
+    """Verify bit-exact CPU C++ parity of ``cuda_waypoints_step_kernel`` vs pure-JAX ``advance_waypoint_state``."""
+    _lib, set_launch, kernel_fn, _so = waypoints_cpu_harness
+    monkeypatch.setattr(
+        "mapgen.sim.core._cuda_sim_step.make_cuda_ffi_call",
+        _make_fake_ffi_launcher(set_launch, kernel_fn),
+    )
+
+    batch, num_agents, area_cap = 4, 6, 8
+    caps = BucketCaps(agents=num_agents, areas=area_cap)
+    state = init_empty_state(jax.random.PRNGKey(41), batch, caps)
+    rng = np.random.default_rng(404)
+
+    centers_raw = rng.uniform(-300.0, 300.0, size=(area_cap, 3)).astype(np.float32)
+    centers_raw[:, 2] = rng.choice([0.0, 120.0], size=(area_cap,)).astype(np.float32)
+    walk_raw = rng.integers(0, area_cap, size=(area_cap, area_cap), dtype=np.int32)
+    zones_raw = np.asarray(
+        [[0.0, 0.0, 0.0, 120.0], [150.0, 0.0, 0.0, 120.0], [300.0, 0.0, 120.0, 120.0]],
+        dtype=np.float32,
+    )
+    obj_area_raw = np.asarray([0, 3, 6], dtype=np.int32) if use_precomputed_goal else None
+
+    def _maybe_b(arr: np.ndarray) -> jax.Array:
+        j = jnp.asarray(arr)
+        return jnp.broadcast_to(j[None, ...], (batch, *j.shape)) if batched else j
+
+    tables = SimStaticTables(
+        area_centers=_maybe_b(centers_raw),
+        area_rects=jnp.zeros((area_cap, 4), dtype=jnp.float32),
+        area_heights=jnp.zeros((area_cap, 2), dtype=jnp.float32),
+        edge_src=jnp.zeros((4,), dtype=jnp.int32),
+        edge_dst=jnp.zeros((4,), dtype=jnp.int32),
+        edge_flags=jnp.zeros((4,), dtype=jnp.int16),
+        walk_next=_maybe_b(walk_raw),
+        walk_dist=jnp.zeros((area_cap, area_cap), dtype=jnp.float32),
+        num_areas=jnp.full((batch,), area_cap, dtype=jnp.int32) if batched else jnp.int32(area_cap),
+        num_edges=jnp.int32(4),
+        num_doors=jnp.int32(0),
+        num_breakables=jnp.int32(0),
+        objective_zones=_maybe_b(zones_raw),
+        objective_area_idx=None if obj_area_raw is None else _maybe_b(obj_area_raw),
+    )
+
+    pos = rng.uniform(-250.0, 250.0, size=(batch, num_agents, 3)).astype(np.float32)
+    prev_pos = pos - rng.uniform(-30.0, 30.0, size=(batch, num_agents, 3)).astype(np.float32)
+    agents = state.agents._replace(
+        pos=jnp.asarray(pos),
+        alive=jnp.asarray(rng.random((batch, num_agents)) > 0.2),
+        active_mask=jnp.asarray(rng.random((batch, num_agents)) > 0.1),
+        area_idx=jnp.asarray(rng.integers(0, area_cap, size=(batch, num_agents), dtype=np.int32)),
+        waypoint_area_idx=jnp.asarray(rng.integers(-1, area_cap, size=(batch, num_agents), dtype=np.int32)),
+        waypoint_anchor_pos=jnp.asarray(pos + rng.uniform(-10.0, 10.0, size=(batch, num_agents, 3)), dtype=jnp.float32),
+        waypoint_stuck_ticks=jnp.asarray(rng.choice([-1, 0, 10, 39], size=(batch, num_agents)), dtype=jnp.int32),
+    )
+    stage = jnp.asarray([0, 1, 2, 0], dtype=jnp.int16)
+    reset_mask = jnp.asarray(rng.random((batch, num_agents)) > 0.8)
+    moving_mask = jnp.asarray(rng.random((batch, num_agents)) > 0.3)
+
+    ref = advance_waypoint_state(
+        agents,
+        tables,
+        stage,
+        reset_mask=reset_mask,
+        prev_pos=jnp.asarray(prev_pos),
+        moving_mask=moving_mask,
+        use_pallas=False,
+    )
+    monkeypatch.setattr("mapgen.sim.core.step_waypoints.cuda_ffi_available", lambda: True)
+    got = advance_waypoint_state(
+        agents,
+        tables,
+        stage,
+        reset_mask=reset_mask,
+        prev_pos=jnp.asarray(prev_pos),
+        moving_mask=moving_mask,
+    )
+    np.testing.assert_array_equal(np.asarray(got.waypoint_area_idx), np.asarray(ref.waypoint_area_idx))
+    np.testing.assert_allclose(
+        np.asarray(got.waypoint_anchor_pos), np.asarray(ref.waypoint_anchor_pos), atol=1e-6, rtol=0.0
+    )
+    np.testing.assert_array_equal(np.asarray(got.waypoint_stuck_ticks), np.asarray(ref.waypoint_stuck_ticks))

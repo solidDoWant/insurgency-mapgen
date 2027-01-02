@@ -18,6 +18,8 @@ from typing import Any
 import jax
 import jax.numpy as jnp
 
+from mapgen.sim.core._cuda_ffi import cuda_ffi_available
+from mapgen.sim.core._cuda_sim_step import cuda_outcome_reward_step
 from mapgen.sim.core.ballistics import CombatStepOut, step_ballistics
 from mapgen.sim.core.doors import step_doors_and_breakables
 from mapgen.sim.core.explosives import ExplosivesStepOut, step_explosives
@@ -488,6 +490,82 @@ def _step_optional_world_subsystems(
     )
 
 
+def _finalize_tick_and_outcome(
+    state: SimState,
+    work_state: SimState,
+    *,
+    was_terminal: jax.Array,
+    resolved_max: int | jax.Array,
+    attacking_team: int,
+    next_rng_keys: jax.Array,
+    gear_before: GearToggleState | None,
+    ext_before: ExtensionState | None,
+    cur_ext: ExtensionState | None,
+) -> tuple[SimState, jax.Array, jax.Array, jax.Array]:
+    """Increment tick, compute sparse outcome reward, and freeze already-terminal lanes."""
+    prev_for_freeze = _freeze_base_state(state, gear_before=gear_before, ext_before=ext_before)
+    if (
+        isinstance(resolved_max, int)
+        and int(work_state.agents.alive.size) > 0
+        and (not bool(jax.config.jax_disable_jit))
+        and cuda_ffi_available()
+    ):
+        reward, ep_return, final_tick, terminated, truncated = cuda_outcome_reward_step(
+            prev_tick=state.tick,
+            prev_outcome=state.objectives.outcome,
+            next_outcome=work_state.objectives.outcome,
+            prev_episode_return=state.episode_return,
+            active_mask=work_state.agents.active_mask,
+            team=work_state.agents.team,
+            max_ticks=resolved_max,
+            attacking_team=attacking_team,
+        )
+        stepped_state = work_state._replace(
+            tick=final_tick,
+            episode_return=ep_return,
+            rng_key=next_rng_keys,
+            ext_state=cur_ext,
+        )
+        next_state = jax.lax.cond(
+            jnp.any(was_terminal),
+            lambda ops: _freeze_terminal_lanes(was_terminal, ops[0], ops[1]),
+            lambda ops: ops[1],
+            (prev_for_freeze, stepped_state),
+        )
+        return next_state, reward, terminated, truncated
+
+    next_tick = state.tick + jnp.int32(1)
+    just_truncated = (
+        (~was_terminal)
+        & (work_state.objectives.outcome == OUTCOME_ONGOING)
+        & (state.tick < jnp.int32(resolved_max))
+        & (next_tick >= jnp.int32(resolved_max))
+    )
+    reward = _outcome_reward(
+        was_terminal=was_terminal,
+        next_outcome=work_state.objectives.outcome,
+        just_truncated=just_truncated,
+        active_mask=work_state.agents.active_mask,
+        team=work_state.agents.team,
+        attacking_team=attacking_team,
+    )
+    stepped_state = work_state._replace(
+        tick=next_tick,
+        episode_return=state.episode_return + reward,
+        rng_key=next_rng_keys,
+        ext_state=cur_ext,
+    )
+    next_state = jax.lax.cond(
+        jnp.any(was_terminal),
+        lambda ops: _freeze_terminal_lanes(was_terminal, ops[0], ops[1]),
+        lambda ops: ops[1],
+        (prev_for_freeze, stepped_state),
+    )
+    terminated = next_state.objectives.outcome != OUTCOME_ONGOING
+    truncated = (~terminated) & (next_state.tick >= jnp.int32(resolved_max))
+    return next_state, reward, terminated, truncated
+
+
 def sim_step(
     key: jax.Array,
     state: SimState,
@@ -691,32 +769,17 @@ def sim_step(
     work_state = _update_step_waypoints(state, work_state, tables, move_xy=action.move.move_xy)
 
     # 6. Increment tick, freeze already-terminal lanes, compute outcome-only reward & obs.
-    next_tick = state.tick + jnp.int32(1)
-    just_truncated = (
-        (~was_terminal)
-        & (work_state.objectives.outcome == OUTCOME_ONGOING)
-        & (state.tick < jnp.int32(resolved_max))
-        & (next_tick >= jnp.int32(resolved_max))
-    )
-    reward = _outcome_reward(
+    next_state, reward, terminated, truncated = _finalize_tick_and_outcome(
+        state,
+        work_state,
         was_terminal=was_terminal,
-        next_outcome=work_state.objectives.outcome,
-        just_truncated=just_truncated,
-        active_mask=work_state.agents.active_mask,
-        team=work_state.agents.team,
+        resolved_max=resolved_max,
         attacking_team=active_rules.attacking_team,
+        next_rng_keys=next_rng_keys,
+        gear_before=gear_before,
+        ext_before=ext_before,
+        cur_ext=cur_ext,
     )
-    stepped_state = work_state._replace(
-        tick=next_tick,
-        episode_return=state.episode_return + reward,
-        rng_key=next_rng_keys,
-        ext_state=cur_ext,
-    )
-    prev_for_freeze = _freeze_base_state(state, gear_before=gear_before, ext_before=ext_before)
-    next_state = _freeze_terminal_lanes(was_terminal, prev_for_freeze, stepped_state)
-
-    terminated = next_state.objectives.outcome != OUTCOME_ONGOING
-    truncated = (~terminated) & (next_state.tick >= jnp.int32(resolved_max))
     obs = (
         jnp.zeros((batch_size, 0), dtype=jnp.float32)
         if skip_obs

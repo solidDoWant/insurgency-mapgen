@@ -11,6 +11,8 @@ from typing import Final, NamedTuple
 import jax
 import jax.numpy as jnp
 
+from mapgen.sim.core._cuda_ffi import cuda_ffi_available
+from mapgen.sim.core._cuda_sim_step import cuda_waypoints_step
 from mapgen.sim.core.objectives import DEFAULT_ZONE_RADIUS, agents_in_objective_zone
 from mapgen.sim.core.state import (
     NO_INDEX,
@@ -244,20 +246,30 @@ def advance_waypoint_state(
             waypoint_stuck_ticks=zero_ticks,
         )
 
-    if resolve_waypoints_use_pallas(tables, use_pallas=use_pallas, pallas_interpret=pallas_interpret):
-        wp_idx, wp_anchor, wp_stuck = advance_waypoint_state_pallas(
-            agents,
-            tables,
-            stage,
-            reset_mask=reset_mask,
-            prev_pos=prev_pos,
-            moving_mask=moving_mask,
-            interpret=pallas_interpret,
-        )
+    if (
+        use_pallas is None
+        and not pallas_interpret
+        and int(agents.alive.size) > 0
+        and (not bool(jax.config.jax_disable_jit))
+        and cuda_ffi_available()
+    ):
         return WaypointStepOut(
-            waypoint_area_idx=wp_idx,
-            waypoint_anchor_pos=wp_anchor,
-            waypoint_stuck_ticks=wp_stuck,
+            *cuda_waypoints_step(
+                agents, tables, stage, reset_mask=reset_mask, prev_pos=prev_pos, moving_mask=moving_mask
+            )
+        )
+
+    if resolve_waypoints_use_pallas(tables, use_pallas=use_pallas, pallas_interpret=pallas_interpret):
+        return WaypointStepOut(
+            *advance_waypoint_state_pallas(
+                agents,
+                tables,
+                stage,
+                reset_mask=reset_mask,
+                prev_pos=prev_pos,
+                moving_mask=moving_mask,
+                interpret=pallas_interpret,
+            )
         )
 
     zones = tables.objective_zones
