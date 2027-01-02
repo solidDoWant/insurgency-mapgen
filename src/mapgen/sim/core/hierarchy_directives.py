@@ -285,12 +285,65 @@ def decode_l1_directive(action: jax.Array, agents: Any) -> L1Directive:
     return decode_l1_directive_xy_yaw(action, agents.pos[..., :2], agents.yaw)
 
 
+def _route_project_target_xy_dist(
+    pos_xy: jax.Array,
+    target_xy: jax.Array,
+    *,
+    cur_area: jax.Array | None = None,
+    target_area: jax.Array | None = None,
+    tables: SimStaticTables | None = None,
+) -> tuple[jax.Array, jax.Array]:
+    """Return ``(steer_diff_xy, eff_dist)`` using navmesh ``walk_next`` when ``tables`` is provided.
+
+    When ``tables is None``, returns direct Euclidean ``(target_xy - pos_xy, norm(target_xy - pos_xy))``.
+    When ``tables`` is provided, routes through ``area_centers[walk_next[cur_area, target_area], :2]``
+    with smooth route distance whenever ``~(same_area | straight_free)`` and a valid nav route exists;
+    otherwise keeps the direct Euclidean vector and distance.
+    """
+    pos = pos_xy.astype(jnp.float32)
+    tgt = target_xy.astype(jnp.float32)
+    direct_diff = tgt - pos
+    direct_dist = jnp.linalg.norm(direct_diff, axis=-1)
+    if tables is None:
+        return direct_diff, direct_dist
+
+    squeeze_m = pos.ndim == 2
+    p_bm = pos[:, None, :] if squeeze_m else pos
+    t_bm = tgt[:, None, :] if squeeze_m else tgt
+    if cur_area is None:
+        c_bm = _resolve_target_area_xy(p_bm, tables)
+    else:
+        c_bm = (cur_area[:, None] if squeeze_m and cur_area.ndim == 1 else cur_area).astype(jnp.int32)
+    if target_area is None:
+        ta_bm = _resolve_target_area_xy(t_bm, tables)
+    else:
+        ta_bm = (target_area[:, None] if squeeze_m and target_area.ndim == 1 else target_area).astype(jnp.int32)
+
+    route_dist, _reachable, same_area, walk_ok, straight_free, next_center_xy, next_area = _classify_route_with_next_bm(
+        p_bm, c_bm, t_bm, ta_bm, tables
+    )
+    use_route = (~same_area) & (~straight_free) & walk_ok & (next_area != c_bm)
+    route_diff_bm = next_center_xy - p_bm
+    route_dir_ok = jnp.linalg.norm(route_diff_bm, axis=-1) >= jnp.float32(1e-3)
+    direct_diff_bm = t_bm - p_bm
+    direct_dist_bm = jnp.linalg.norm(direct_diff_bm, axis=-1)
+    steer_diff_bm = jnp.where((use_route & route_dir_ok)[..., None], route_diff_bm, direct_diff_bm)
+    eff_dist_bm = jnp.where(use_route, route_dist, direct_dist_bm)
+    if squeeze_m:
+        return steer_diff_bm[:, 0, :].astype(jnp.float32), eff_dist_bm[:, 0].astype(jnp.float32)
+    return steer_diff_bm.astype(jnp.float32), eff_dist_bm.astype(jnp.float32)
+
+
 def project_l1_directive_obs_xy_yaw(
     directive: L1Directive,
     pos_xy: jax.Array,
     yaw: jax.Array,
+    *,
+    cur_area: jax.Array | None = None,
+    tables: SimStaticTables | None = None,
+    target_area: jax.Array | None = None,
 ) -> jax.Array:
-    """Re-project a world-anchored :class:`L1Directive` into each agent's current body frame ``[..., 8]``."""
+    """Re-project a world-anchored :class:`L1Directive` into each agent's current body frame ``[..., 14]``."""
     pos = jnp.asarray(pos_xy, dtype=jnp.float32)
     yaw_f = jnp.asarray(yaw, dtype=jnp.float32)
     yaw_rad = jnp.deg2rad(yaw_f)
@@ -301,17 +354,23 @@ def project_l1_directive_obs_xy_yaw(
 
     active = directive.has_directive.astype(jnp.bool_)
 
-    diff_xy = directive.target_xy.astype(jnp.float32) - pos
-    dist = jnp.linalg.norm(diff_xy, axis=-1)
-    has_dist = dist >= jnp.float32(1e-3)
-    safe_dist = jnp.where(has_dist, dist, jnp.float32(1.0))
+    diff_xy, eff_dist = _route_project_target_xy_dist(
+        pos,
+        directive.target_xy.astype(jnp.float32),
+        cur_area=cur_area,
+        target_area=target_area,
+        tables=tables,
+    )
+    dir_dist = jnp.linalg.norm(diff_xy, axis=-1)
+    has_dist = dir_dist >= jnp.float32(1e-3)
+    safe_dist = jnp.where(has_dist, dir_dist, jnp.float32(1.0))
     unit_xy = jnp.where(has_dist[..., None], diff_xy / safe_dist[..., None], jnp.zeros_like(diff_xy))
 
     move_dir_fwd = jnp.where(active & has_dist, jnp.sum(unit_xy * fwd_xy, axis=-1), jnp.float32(0.0))
     move_dir_right = jnp.where(active & has_dist, jnp.sum(unit_xy * right_xy, axis=-1), jnp.float32(0.0))
     move_dist_norm = jnp.where(
         active,
-        jnp.clip(dist / jnp.float32(L1_TARGET_SCALE), jnp.float32(0.0), jnp.float32(1.0)),
+        jnp.clip(eff_dist / jnp.float32(L1_TARGET_SCALE), jnp.float32(0.0), jnp.float32(1.0)),
         jnp.float32(0.0),
     )
 
@@ -350,9 +409,20 @@ def project_l1_directive_obs_xy_yaw_v5(
     directive: L1Directive,
     pos_xy: jax.Array,
     yaw: jax.Array,
+    *,
+    cur_area: jax.Array | None = None,
+    tables: SimStaticTables | None = None,
+    target_area: jax.Array | None = None,
 ) -> jax.Array:
     """Project a world-anchored :class:`L1Directive` into legacy v5 8-dim body-frame observation."""
-    v6 = project_l1_directive_obs_xy_yaw(directive, pos_xy, yaw)
+    v6 = project_l1_directive_obs_xy_yaw(
+        directive,
+        pos_xy,
+        yaw,
+        cur_area=cur_area,
+        tables=tables,
+        target_area=target_area,
+    )
     active_f = directive.has_directive.astype(jnp.float32)[..., None]
     util_any = jnp.where(
         directive.has_directive.astype(jnp.bool_),
@@ -386,26 +456,80 @@ def _slice_l1_directive_team(directive: L1Directive, n_att: int) -> L1Directive:
     )
 
 
-def project_l1_directive_obs(directive: L1Directive, agents: Any) -> jax.Array:
+def _slice_and_resolve_team_directive(
+    directive: L1Directive,
+    n_att: int,
+    tables: SimStaticTables,
+) -> tuple[L1Directive, jax.Array]:
+    """Slice ``directive`` to the first ``n_att`` agents and pre-resolve their target nav areas."""
+    sliced = _slice_l1_directive_team(directive, n_att)
+    return sliced, _resolve_target_area_xy(sliced.target_xy, tables)
+
+
+def project_l1_directive_obs(
+    directive: L1Directive,
+    agents: Any,
+    *,
+    tables: SimStaticTables | None = None,
+    target_area: jax.Array | None = None,
+) -> jax.Array:
     """Re-project a world-anchored :class:`L1Directive` into ``agents`` body frame ``float32[B, A, 14]``."""
-    return project_l1_directive_obs_xy_yaw(directive, agents.pos[..., :2], agents.yaw)
+    return project_l1_directive_obs_xy_yaw(
+        directive,
+        agents.pos[..., :2],
+        agents.yaw,
+        cur_area=getattr(agents, "area_idx", None),
+        tables=tables,
+        target_area=target_area,
+    )
 
 
-def project_l1_directive_obs_agent(directive: L1Directive, agents: Any, agent_idx: int) -> jax.Array:
+def project_l1_directive_obs_agent(
+    directive: L1Directive,
+    agents: Any,
+    agent_idx: int,
+    *,
+    tables: SimStaticTables | None = None,
+    target_area: jax.Array | None = None,
+) -> jax.Array:
     """Re-project a world-anchored :class:`L1Directive` for one agent ``agent_idx`` into ``float32[B, 14]``."""
+    area_idx = getattr(agents, "area_idx", None)
+    cur_area = None if area_idx is None else area_idx[:, agent_idx]
     return project_l1_directive_obs_xy_yaw(
         slice_l1_directive_agent(directive, agent_idx),
         agents.pos[:, agent_idx, :2],
         agents.yaw[:, agent_idx],
+        cur_area=cur_area,
+        tables=tables,
+        target_area=target_area,
     )
 
 
-def project_l1_directive_obs_v5(directive: L1Directive, agents: Any) -> jax.Array:
+def project_l1_directive_obs_v5(
+    directive: L1Directive,
+    agents: Any,
+    *,
+    tables: SimStaticTables | None = None,
+    target_area: jax.Array | None = None,
+) -> jax.Array:
     """Re-project a world-anchored :class:`L1Directive` into legacy v5 ``float32[B, A, 8]``."""
-    return project_l1_directive_obs_xy_yaw_v5(directive, agents.pos[..., :2], agents.yaw)
+    return project_l1_directive_obs_xy_yaw_v5(
+        directive,
+        agents.pos[..., :2],
+        agents.yaw,
+        cur_area=getattr(agents, "area_idx", None),
+        tables=tables,
+        target_area=target_area,
+    )
 
 
-def project_l2_order_obs(order: BotOrder, agents: Any) -> jax.Array:
+def project_l2_order_obs(
+    order: BotOrder,
+    agents: Any,
+    *,
+    tables: SimStaticTables | None = None,
+    target_area: jax.Array | None = None,
+) -> jax.Array:
     """Re-project a world-anchored :class:`BotOrder` into ``agents`` body frame ``float32[B, A, 10]``."""
     pos_xy = agents.pos[..., :2].astype(jnp.float32)
     yaw_f = agents.yaw.astype(jnp.float32)
@@ -425,17 +549,23 @@ def project_l2_order_obs(order: BotOrder, agents: Any) -> jax.Array:
     gk_hold = jnp.where(active, (gk == jnp.int32(GOAL_HOLD)).astype(jnp.float32), jnp.float32(0.0))
     gk_leave = jnp.where(active, (gk == jnp.int32(GOAL_LEAVE)).astype(jnp.float32), jnp.float32(0.0))
 
-    diff_xy = order.target_xy.astype(jnp.float32) - pos_xy
-    dist = jnp.linalg.norm(diff_xy, axis=-1)
-    has_dist = dist >= jnp.float32(1e-3)
-    safe_dist = jnp.where(has_dist, dist, jnp.float32(1.0))
+    diff_xy, eff_dist = _route_project_target_xy_dist(
+        pos_xy,
+        order.target_xy.astype(jnp.float32),
+        cur_area=getattr(agents, "area_idx", None),
+        target_area=target_area,
+        tables=tables,
+    )
+    dir_dist = jnp.linalg.norm(diff_xy, axis=-1)
+    has_dist = dir_dist >= jnp.float32(1e-3)
+    safe_dist = jnp.where(has_dist, dir_dist, jnp.float32(1.0))
     unit_xy = jnp.where(has_dist[..., None], diff_xy / safe_dist[..., None], jnp.zeros_like(diff_xy))
 
     target_fwd = jnp.where(active & has_dist, jnp.sum(unit_xy * fwd_xy, axis=-1), jnp.float32(0.0))
     target_right = jnp.where(active & has_dist, jnp.sum(unit_xy * right_xy, axis=-1), jnp.float32(0.0))
     target_dist_norm = jnp.where(
         active,
-        jnp.clip(dist / jnp.float32(L2_ORDER_DIST_SCALE), jnp.float32(0.0), jnp.float32(1.0)),
+        jnp.clip(eff_dist / jnp.float32(L2_ORDER_DIST_SCALE), jnp.float32(0.0), jnp.float32(1.0)),
         jnp.float32(0.0),
     )
     urgency = jnp.where(
@@ -1204,29 +1334,55 @@ def _straight_line_is_free_bm(
     return cur_valid & tgt_valid & same_storey & in_range & all_free
 
 
-def _classify_route_distance_bm(
+def _classify_route_with_next_bm(
     pos_xy: jax.Array,
     cur_area: jax.Array,
     target_xy: jax.Array,
     target_area: jax.Array,
     tables: SimStaticTables,
-) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
-    """Compute ``(route_dist, reachable, same_area, walk_ok, straight_free)`` for ``[B, M]`` pairs.
-
-    Uses straight-line ``hypot`` when ``cur_area == target_area`` or when ``target_area`` is
-    unrouted but the short same-storey 2D straight segment is SDF-free; otherwise uses
-    ``hypot(pos_xy, center(next_area)) + walk_dist[next_area, target_area]``.
-    Unreachable targets return ``(0.0, False, ...)`` with no ``NaN`` or ``inf``.
-    """
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
+    """Compute ``(route_dist, reachable, same_area, walk_ok, straight_free, next_center_xy, next_area)``."""
     straight = jnp.hypot(pos_xy[..., 0] - target_xy[..., 0], pos_xy[..., 1] - target_xy[..., 1])
     centers = tables.area_centers.astype(jnp.float32)
     area_cap = int(centers.shape[-2])
-    walk_rows = min(int(tables.walk_dist.shape[-2]), int(tables.walk_next.shape[-2]))
-    walk_cols = min(int(tables.walk_dist.shape[-1]), int(tables.walk_next.shape[-1]))
+    walk_next_opt = cast("jax.Array | None", tables.walk_next)
+    walk_dist_opt = cast("jax.Array | None", tables.walk_dist)
+    if walk_next_opt is None:
+        ones = jnp.ones(cur_area.shape, dtype=jnp.bool_)
+        zeros = jnp.zeros(cur_area.shape, dtype=jnp.bool_)
+        no_next = jnp.full(cur_area.shape, NO_INDEX, dtype=jnp.int32)
+        return (
+            straight.astype(jnp.float32),
+            ones,
+            ones,
+            zeros,
+            zeros,
+            target_xy.astype(jnp.float32),
+            no_next,
+        )
+    walk_rows = (
+        min(int(walk_dist_opt.shape[-2]), int(walk_next_opt.shape[-2]))
+        if walk_dist_opt is not None
+        else int(walk_next_opt.shape[-2])
+    )
+    walk_cols = (
+        min(int(walk_dist_opt.shape[-1]), int(walk_next_opt.shape[-1]))
+        if walk_dist_opt is not None
+        else int(walk_next_opt.shape[-1])
+    )
     if area_cap == 0 or walk_rows == 0 or walk_cols == 0:
         ones = jnp.ones(cur_area.shape, dtype=jnp.bool_)
         zeros = jnp.zeros(cur_area.shape, dtype=jnp.bool_)
-        return straight.astype(jnp.float32), ones, ones, zeros, zeros
+        no_next = jnp.full(cur_area.shape, NO_INDEX, dtype=jnp.int32)
+        return (
+            straight.astype(jnp.float32),
+            ones,
+            ones,
+            zeros,
+            zeros,
+            target_xy.astype(jnp.float32),
+            no_next,
+        )
 
     batch_size = int(pos_xy.shape[0])
     b_idx = jnp.arange(batch_size, dtype=jnp.int32)[:, None]
@@ -1248,18 +1404,26 @@ def _classify_route_distance_bm(
     safe_next = jnp.clip(next_area, 0, min(area_cap, walk_rows) - 1)
     next_center_xy = centers[b_idx, safe_next, :2] if centers.ndim == 3 else centers[safe_next, :2]
 
-    cur_walk = lookup_walk_dist(tables, safe_cur, safe_tgt, b_idx=b_idx)
-    rem_walk = lookup_walk_dist(tables, safe_next, safe_tgt, b_idx=b_idx)
-
-    walk_ok = (
-        cur_valid
-        & tgt_valid
-        & next_valid
-        & jnp.isfinite(cur_walk)
-        & (cur_walk < jnp.float32(_NAV_DIST_FINITE_LIMIT))
-        & jnp.isfinite(rem_walk)
-        & (rem_walk < jnp.float32(_NAV_DIST_FINITE_LIMIT))
-    )
+    if walk_dist_opt is not None:
+        cur_walk = lookup_walk_dist(tables, safe_cur, safe_tgt, b_idx=b_idx)
+        rem_walk = lookup_walk_dist(tables, safe_next, safe_tgt, b_idx=b_idx)
+        walk_ok = (
+            cur_valid
+            & tgt_valid
+            & next_valid
+            & jnp.isfinite(cur_walk)
+            & (cur_walk < jnp.float32(_NAV_DIST_FINITE_LIMIT))
+            & jnp.isfinite(rem_walk)
+            & (rem_walk < jnp.float32(_NAV_DIST_FINITE_LIMIT))
+        )
+    else:
+        safe_tgt_center = jnp.clip(tgt_i, 0, area_cap - 1)
+        tgt_center_xy = centers[b_idx, safe_tgt_center, :2] if centers.ndim == 3 else centers[safe_tgt_center, :2]
+        rem_walk = jnp.hypot(
+            next_center_xy[..., 0] - tgt_center_xy[..., 0],
+            next_center_xy[..., 1] - tgt_center_xy[..., 1],
+        )
+        walk_ok = cur_valid & tgt_valid & next_valid
     if tables.hull_sdf_stand is None:
         straight_free = jnp.zeros(cur_area.shape, dtype=jnp.bool_)
     else:
@@ -1278,7 +1442,35 @@ def _classify_route_distance_bm(
         jnp.where(walk_ok, dist_to_next + safe_rem, jnp.float32(0.0)),
     )
     reachable = same_area | walk_ok | straight_free
-    return route_dist.astype(jnp.float32), reachable, same_area, walk_ok, straight_free
+    return (
+        route_dist.astype(jnp.float32),
+        reachable,
+        same_area,
+        walk_ok,
+        straight_free,
+        next_center_xy.astype(jnp.float32),
+        next_area.astype(jnp.int32),
+    )
+
+
+def _classify_route_distance_bm(
+    pos_xy: jax.Array,
+    cur_area: jax.Array,
+    target_xy: jax.Array,
+    target_area: jax.Array,
+    tables: SimStaticTables,
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
+    """Compute ``(route_dist, reachable, same_area, walk_ok, straight_free)`` for ``[B, M]`` pairs.
+
+    Uses straight-line ``hypot`` when ``cur_area == target_area`` or when ``target_area`` is
+    unrouted but the short same-storey 2D straight segment is SDF-free; otherwise uses
+    ``hypot(pos_xy, center(next_area)) + walk_dist[next_area, target_area]``.
+    Unreachable targets return ``(0.0, False, ...)`` with no ``NaN`` or ``inf``.
+    """
+    route_dist, reachable, same_area, walk_ok, straight_free, _, _ = _classify_route_with_next_bm(
+        pos_xy, cur_area, target_xy, target_area, tables
+    )
+    return route_dist, reachable, same_area, walk_ok, straight_free
 
 
 def _smooth_route_distance_bm(
@@ -1744,6 +1936,7 @@ def _project_directive_obs_for_step(
     *,
     controlled_agent: int,
     n_att: int | None,
+    tables: SimStaticTables | None = None,
 ) -> jax.Array:
     """Project masked ``directive`` into single-agent ``[B, D]`` or full-team ``[B * n_att, D]`` obs."""
     if n_att is not None:
@@ -1757,6 +1950,8 @@ def _project_directive_obs_for_step(
             obs_directive,
             sim_state.agents.pos[:, :n_att, :2],
             sim_state.agents.yaw[:, :n_att],
+            cur_area=sim_state.agents.area_idx[:, :n_att],
+            tables=tables,
         ).reshape((batch_size * n_att, L1_DIRECTIVE_DIM))
     obs_directive = mask_directive_utility_for_obs(
         slice_l1_directive_agent(directive, controlled_agent),
@@ -1767,6 +1962,8 @@ def _project_directive_obs_for_step(
         obs_directive,
         sim_state.agents.pos[:, controlled_agent, :2],
         sim_state.agents.yaw[:, controlled_agent],
+        cur_area=sim_state.agents.area_idx[:, controlled_agent],
+        tables=tables,
     )
 
 
@@ -1920,7 +2117,7 @@ def wrap_level0_env_with_synthetic_directives(
         fulfilled = jnp.zeros(sim_state.agents.alive.shape, dtype=jnp.bool_)
         n_att_reset = (int(sim_state.agents.alive.shape[1]) // 2) if control_full_team else None
         dir_obs = _project_directive_obs_for_step(
-            directive, fulfilled, sim_state, controlled_agent=controlled_agent, n_att=n_att_reset
+            directive, fulfilled, sim_state, controlled_agent=controlled_agent, n_att=n_att_reset, tables=tables
         )
         obs = jnp.concatenate([base_obs.astype(jnp.float32), dir_obs], axis=-1)
         return (
@@ -2014,7 +2211,12 @@ def wrap_level0_env_with_synthetic_directives(
             directive_local_radius_u=directive_local_radius_u,
         )
         dir_obs = _project_directive_obs_for_step(
-            next_directive, next_fulfilled, next_sim_state, controlled_agent=controlled_agent, n_att=n_att
+            next_directive,
+            next_fulfilled,
+            next_sim_state,
+            controlled_agent=controlled_agent,
+            n_att=n_att,
+            tables=tables,
         )
         obs = jnp.concatenate([out.obs.astype(jnp.float32), dir_obs], axis=-1)
         info = dict(out.info)
@@ -2281,7 +2483,7 @@ def _maybe_renew_l2_orders(
         return cur_orders
 
     next_orders = jax.lax.cond(jnp.any(renew_mask), _do_renew, _skip_renew, (key, prev_orders))
-    proj = project_l2_order_obs(next_orders, next_state.agents)
+    proj = project_l2_order_obs(next_orders, next_state.agents, tables=tables)
     ord_obs = proj[:, :n_att, :] if n_att is not None else proj[:, controlled_agent, :]
     refreshed_obs = jnp.concatenate([final_obs[..., :base_obs_dim], ord_obs], axis=-1)
     return next_orders, refreshed_obs
@@ -2310,7 +2512,7 @@ def _apply_l2_order_step_obs_and_reward(
         n_att=n_att,
         controlled_agent=controlled_agent,
     )
-    proj = project_l2_order_obs(orders, stepped_state.agents)
+    proj = project_l2_order_obs(orders, stepped_state.agents, tables=tables)
     ord_obs = proj[:, :n_att, :] if n_att is not None else proj[:, controlled_agent, :]
     return jnp.concatenate([base_obs, ord_obs], axis=-1), base_reward + order_rew
 

@@ -58,9 +58,11 @@ from mapgen.sim.core.hierarchy import (
     policy_action_layout_version,
     policy_hidden_dim,
     project_l1_directive_obs,
+    project_l1_directive_obs_agent,
     project_l2_order_obs,
     validate_lower_policy_obs_dim,
 )
+from mapgen.sim.core.hierarchy_directives import _resolve_target_area_xy
 from mapgen.sim.core.map_bridge import MapSpec
 from mapgen.sim.core.objectives import ObjectiveRules
 from mapgen.sim.core.scripted_policy import (
@@ -581,12 +583,26 @@ def _make_pfsp_strided_step(ctx: _PfspEnvCtx) -> StepFn[_PfspCarry, jax.Array, S
             episodes=jnp.zeros((ctx.batch_size,), dtype=jnp.float32),
         )
 
+        dir_target_area_ctrl = (
+            _resolve_target_area_xy(
+                anchored_directive.target_xy[:, ctx.controlled_agent : ctx.controlled_agent + 1, :], params
+            )[:, 0]
+            if (ctx.lower_policy is not None and anchored_directive is not None)
+            else None
+        )
+
         def _body(sc: _PfspStrideCarry, tick_key: PRNGKey) -> tuple[_PfspStrideCarry, None]:
             k_npc, k_sim = jax.random.split(tick_key)
             if ctx.lower_policy is not None:
                 assert anchored_directive is not None
                 obs_all = _build_obs(sc.state, ctx.config, max_ticks=ctx.resolved_max, tables=params)
-                dir_obs = project_l1_directive_obs(anchored_directive, sc.state.agents)[:, ctx.controlled_agent, :]
+                dir_obs = project_l1_directive_obs_agent(
+                    anchored_directive,
+                    sc.state.agents,
+                    ctx.controlled_agent,
+                    tables=params,
+                    target_area=dir_target_area_ctrl,
+                )
                 ord_mask_ctrl = ordnance_action_mask(sc.state.agents, sc.state.pickups, sc.state.world)[
                     :, ctx.controlled_agent, :
                 ]
@@ -1091,6 +1107,7 @@ def _eval_pfsp_defender_l1_action(
     obs_all: jax.Array,
     state: SimState,
     *,
+    tables: SimStaticTables,
     opp_h_dim: int,
     lower_h_dim: int,
     l1_mask_all: jax.Array,
@@ -1108,7 +1125,7 @@ def _eval_pfsp_defender_l1_action(
         categorical_masks=(l1_mask_all,),
     )
     directive = decode_l1_directive(l1_act[..., :L1_ACTION_DIM], state.agents)
-    dir_obs = project_l1_directive_obs(directive, state.agents)
+    dir_obs = project_l1_directive_obs(directive, state.agents, tables=tables)
     l0_h = jnp.zeros((batch_size, num_agents, lower_h_dim), dtype=jnp.float32)
     l0_flat, _ = eval_frozen_policy_per_agent(
         lower_policy,
@@ -1165,7 +1182,7 @@ def _eval_pfsp_defender_l2_action(
     l2_act, _ = eval_frozen_policy_single(opponent_policy, cmd_obs, l2_h, zeros_done)
     orders = decode_commander_action(l2_act, state, tables)
     if lower_policy is not None and l0_policy is not None:
-        l2_order_obs = project_l2_order_obs(orders, state.agents)
+        l2_order_obs = project_l2_order_obs(orders, state.agents, tables=tables)
         l1_h = jnp.zeros((batch_size, num_agents, lower_h_dim), dtype=jnp.float32)
         l1_act, _ = eval_frozen_policy_per_agent(
             lower_policy,
@@ -1182,7 +1199,7 @@ def _eval_pfsp_defender_l2_action(
     else:
         return order_following_sim_action(key, state, tables, config, orders, rules=active_rules)
 
-    dir_obs = project_l1_directive_obs(directive, state.agents)
+    dir_obs = project_l1_directive_obs(directive, state.agents, tables=tables)
     l0_h = jnp.zeros((batch_size, num_agents, l0_h_dim), dtype=jnp.float32)
     l0_flat, _ = eval_frozen_policy_per_agent(
         l0_policy,
@@ -1253,6 +1270,7 @@ def make_pfsp_defender_npc_policy(
                 lower_policy,
                 obs_all,
                 state,
+                tables=tables,
                 opp_h_dim=opp_h_dim,
                 lower_h_dim=lower_h_dim,
                 l1_mask_all=l1_mask_all,

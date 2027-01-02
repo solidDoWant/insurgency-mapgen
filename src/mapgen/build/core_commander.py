@@ -357,7 +357,7 @@ class CommanderTeam:
             ),
             yaw=jnp.asarray([[x.view[0] for x in observations]], jnp.float32),
         )
-        return np.asarray(project_l2_order_obs(orders, body))[0]
+        return np.asarray(project_l2_order_obs(orders, body, tables=self._spec.tables))[0]
 
 
 __all__ = ["ENEMY_SLOTS", "KINDS", "CommanderTeam"]

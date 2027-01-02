@@ -44,11 +44,14 @@ from mapgen.sim.core.hierarchy_directives import (
     _init_l2_order_route_state,
     _l2_order_progress_reward_with_next,
     _maybe_renew_l2_orders,
+    _resolve_target_area_xy,
+    _slice_and_resolve_team_directive,
     decode_l1_directive,
     empty_bot_order,
     empty_l1_directive,
     l1_order_obs_dim,
-    project_l1_directive_obs,
+    project_l1_directive_obs_agent,
+    project_l1_directive_obs_xy_yaw,
     project_l2_order_obs,
     sample_synthetic_l2_orders,
 )
@@ -397,7 +400,7 @@ def _build_l1_reset_state_and_obs(
     )
     if include_l2_order:
         orders = sample_synthetic_l2_orders(k_ord, sim_state, params, dropout_prob=l2_order_dropout_prob)
-        proj = project_l2_order_obs(orders, sim_state.agents)
+        proj = project_l2_order_obs(orders, sim_state.agents, tables=params)
     else:
         orders = empty_bot_order(resolved_batch, num_agents)
         proj = None
@@ -643,6 +646,7 @@ def _make_level1_hierarchical_team_env(
             resolved_batch=resolved_batch,
             n_att=n_att,
         )
+        anchored_att, dir_target_area_att = _slice_and_resolve_team_directive(anchored_directive, n_att, params)
 
         def _body(
             scan_carry: tuple[_HierStrideCarry, jax.Array, jax.Array],
@@ -658,13 +662,20 @@ def _make_level1_hierarchical_team_env(
                 tables=params,
                 l0_only=use_l0_only_obs,
             )
-            dir_obs_all = project_l1_directive_obs(anchored_directive, carry.state.agents)
+            dir_obs_att = project_l1_directive_obs_xy_yaw(
+                anchored_att,
+                carry.state.agents.pos[:, :n_att, :2],
+                carry.state.agents.yaw[:, :n_att],
+                cur_area=carry.state.agents.area_idx[:, :n_att],
+                tables=params,
+                target_area=dir_target_area_att,
+            )
             l0_act_flat, next_att_h_flat = eval_frozen_policy_single(
                 lower_policy,
                 obs_att.reshape((policy_batch, lower_raw_obs_dim)),
                 carry.lower_hidden[:, :n_att, :].reshape((policy_batch, lower_h_dim)),
                 jnp.broadcast_to(carry.done[:, None], (resolved_batch, n_att)).reshape((policy_batch,)),
-                suffix=dir_obs_all[:, :n_att, :].reshape((policy_batch, L1_DIRECTIVE_DIM)),
+                suffix=dir_obs_att.reshape((policy_batch, L1_DIRECTIVE_DIM)),
                 categorical_masks=(
                     ordnance_action_mask(carry.state.agents, carry.state.pickups, carry.state.world)[
                         :, :n_att, :
@@ -931,6 +942,9 @@ def make_level1_hierarchical_env(
             n_att=None,
             controlled_agent=controlled_agent,
         )
+        dir_target_area_ctrl = _resolve_target_area_xy(
+            anchored_directive.target_xy[:, controlled_agent : controlled_agent + 1, :], params
+        )[:, 0]
 
         def _body(
             scan_carry: tuple[_HierStrideCarry, jax.Array, jax.Array],
@@ -945,13 +959,19 @@ def make_level1_hierarchical_env(
                 tables=params,
                 l0_only=use_l0_only_obs,
             )
-            dir_obs_all = project_l1_directive_obs(anchored_directive, carry.state.agents)
+            dir_obs_ctrl = project_l1_directive_obs_agent(
+                anchored_directive,
+                carry.state.agents,
+                controlled_agent,
+                tables=params,
+                target_area=dir_target_area_ctrl,
+            )
             l0_act, next_ctrl_h = eval_frozen_policy_single(
                 lower_policy,
                 obs_ctrl,
                 carry.lower_hidden[:, controlled_agent, :],
                 carry.done,
-                suffix=dir_obs_all[:, controlled_agent, :],
+                suffix=dir_obs_ctrl,
                 categorical_masks=(
                     ordnance_action_mask(carry.state.agents, carry.state.pickups, carry.state.world)[
                         :, controlled_agent, :

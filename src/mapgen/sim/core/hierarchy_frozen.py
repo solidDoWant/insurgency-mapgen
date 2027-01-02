@@ -822,7 +822,7 @@ def make_l0_throw_policy(
             utility_intent=jnp.ones((batch_size, num_agents), dtype=jnp.bool_),
             utility_kind=eff_kind,
         )
-        dir_obs = project_l1_directive_obs(throw_directive, state.agents)
+        dir_obs = project_l1_directive_obs(throw_directive, state.agents, tables=tables)
         ord_mask_all = ordnance_action_mask(state.agents, state.pickups, state.world)
         zero_hidden = jnp.zeros((batch_size, num_agents, l0_h_dim), dtype=jnp.float32)
         done_reset = jnp.ones((batch_size,), dtype=jnp.bool_)

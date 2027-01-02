@@ -1774,7 +1774,7 @@ def _exam_order_jit(
 ) -> jax.Array:
     state = _core_state(known, team, tables, config, cell_size)
     project = project_l1_directive_obs_v5 if v5 else project_l1_directive_obs
-    return project(_fixed_objective_l1_directive(state, tables), state.agents)[:, 0]
+    return project(_fixed_objective_l1_directive(state, tables), state.agents, tables=tables)[:, 0]
 
 
 def exam_order_inputs(observations: Sequence[Observation], team: int, spec: MapSpec, model: CoreModel) -> jax.Array:

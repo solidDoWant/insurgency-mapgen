@@ -394,7 +394,7 @@ def test_inputs_orders_and_order_inputs_are_those_of_core(  # noqa: PLR0917
     orders = decode_commander_action(action, state, spec.tables, prev_orders=empty_bot_order(1, total))
     for name in ("goal_kind", "target_xy", "urgency", "utility_intent"):
         np.testing.assert_allclose(getattr(team.orders, name)[0, :total], getattr(orders, name)[0], atol=1e-4)
-    projected = project_l2_order_obs(orders, state.agents)[0]
+    projected = project_l2_order_obs(orders, state.agents, tables=spec.tables)[0]
     rows = team.order_inputs(observations, [o.player for o in observations])
     np.testing.assert_allclose(rows, projected[jnp.asarray([o.player - 100 for o in observations])], atol=1e-5)
 
