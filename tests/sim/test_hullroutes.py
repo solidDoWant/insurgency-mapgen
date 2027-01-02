@@ -1223,6 +1223,8 @@ def test_walk_tiles_caches_portals_and_uses_pad_for_shifted_boxes(monkeypatch: p
 
 
 def test_gpu_path_skips_inner_loop_gc_and_trim_heap(monkeypatch: pytest.MonkeyPatch) -> None:
+    import gc  # noqa: PLC0415
+
     from mapgen.sim import _hullfield_gpu  # noqa: PLC0415
 
     yard = _yard("yard_coop")
@@ -1232,7 +1234,7 @@ def test_gpu_path_skips_inner_loop_gc_and_trim_heap(monkeypatch: pytest.MonkeyPa
     monkeypatch.setattr(hullroutes.jax, "default_backend", lambda: "gpu")
     monkeypatch.setattr(hullfield, "gpu_hullfield_available", lambda: False)
     monkeypatch.setattr(_hullfield_gpu, "gpu_hullfield_available", lambda: False)
-    monkeypatch.setattr(hullroutes.gc, "collect", lambda: gc_calls.append("gc"))
+    monkeypatch.setattr(gc, "collect", lambda: gc_calls.append("gc"))
     monkeypatch.setattr(hullroutes, "trim_heap", lambda: trim_calls.append("trim"))
     tris = hullfield.mesh_triangles(yard.mesh)
     req = (np.array([-64.0, -64.0, 64.0, 64.0], dtype=np.float64), (-32.0, 128.0))

@@ -8,6 +8,8 @@ to spawn zones the way the game does: by team and by containment.
 from __future__ import annotations
 
 import math
+import threading
+from collections import OrderedDict
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Literal
@@ -86,9 +88,26 @@ class CheckpointEntities:
 _LINK_KEYS = ("controlpoint", "blockzone")
 
 
+_BSP_ENTITIES_LOCK = threading.Lock()
+_BSP_ENTITIES_MAX = 4
+_BSP_ENTITIES_CACHE: OrderedDict[tuple[str, int, int, str], CheckpointEntities] = OrderedDict()
+
+
 def read_bsp_entities(path: Path, map_name: str | None = None, *, bsp: BSP | None = None) -> CheckpointEntities:
     """Read the checkpoint entities of the BSP at `path`; raises BspEntityError."""
     name = map_name or path.stem
+    cache_key: tuple[str, int, int, str] | None = None
+    try:
+        st = path.stat()
+        cache_key = (str(path.resolve()), st.st_mtime_ns, st.st_size, name)
+    except OSError:
+        cache_key = None
+    if cache_key is not None:
+        with _BSP_ENTITIES_LOCK:
+            cached = _BSP_ENTITIES_CACHE.get(cache_key)
+            if cached is not None:
+                _BSP_ENTITIES_CACHE.move_to_end(cache_key)
+                return cached
     try:
         if bsp is None:
             bsp = open_bsp(path)
@@ -124,7 +143,14 @@ def read_bsp_entities(path: Path, map_name: str | None = None, *, bsp: BSP | Non
                 volume=volume,
             )
         )
-    return CheckpointEntities(name, tuple(assign_spawn_points(_sorted(found))))
+    result = CheckpointEntities(name, tuple(assign_spawn_points(_sorted(found))))
+    if cache_key is not None:
+        with _BSP_ENTITIES_LOCK:
+            _BSP_ENTITIES_CACHE[cache_key] = result
+            _BSP_ENTITIES_CACHE.move_to_end(cache_key)
+            while len(_BSP_ENTITIES_CACHE) > _BSP_ENTITIES_MAX:
+                _BSP_ENTITIES_CACHE.popitem(last=False)
+    return result
 
 
 def merge_script_entities(model: CheckpointEntities, script: MapScript) -> CheckpointEntities:

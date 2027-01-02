@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import gc
 import itertools
 import os
 import threading
@@ -1186,7 +1185,6 @@ def _run_parts_batched(
             out.extend(work(searched, part, None) for part in batch)
             del batch
     if len(parts) > batch_size:
-        gc.collect()
         trim_heap()
     return out
 
@@ -1756,7 +1754,6 @@ def _opening_cells_parts_gpu(
         del batch, grids_list, part_whole_tiles, part_sight_tiles, half_tiles, inside_caches, stretch_items, stretches
 
     if len(parts) > _GPU_PART_BATCH:
-        gc.collect()
         trim_heap()
     return out
 
@@ -2312,7 +2309,6 @@ def _unended_parts_gpu(
         del batch, grids_list, part_whole_tiles, part_sight_tiles, half_tiles, inside_caches, stretch_items, stretches
 
     if len(parts) > _GPU_PART_BATCH:
-        gc.collect()
         trim_heap()
     return out
 

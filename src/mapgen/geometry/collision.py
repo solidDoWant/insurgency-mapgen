@@ -1165,10 +1165,13 @@ def prop_shapes(bsp: BSP, models_root: Path | None) -> dict[str, Any]:
             key = (model, prop.solidity == SOLID_BBOX)
             if key not in shapes:
                 pieces = (_hull_box if key[1] else _physics_pieces)(bsp, models_root, model)
-                known = (models_root is not None and _model_file(models_root, model, ".mdl") is not None) or (
-                    _packed_model(bsp, model, ".mdl") is not None
-                )
-                shapes[key] = "shape" if pieces else "no_shape" if known else "no_model"
+                if pieces:
+                    shapes[key] = "shape"
+                else:
+                    known = (models_root is not None and _model_file(models_root, model, ".mdl") is not None) or (
+                        _packed_model(bsp, model, ".mdl") is not None
+                    )
+                    shapes[key] = "no_shape" if known else "no_model"
             counts[shapes[key]] += 1
             if shapes[key] == "no_model":
                 missing[model] = missing.get(model, 0) + 1

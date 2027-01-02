@@ -281,8 +281,8 @@ def ray_threads() -> int:
     return container_limits()[0]
 
 
-# Area pairs batched into one GPU pair-visibility wave (65k int32 index pairs = 512 KiB host RAM).
-_GPU_PAIR_BATCH: Final = 65_536
+# Area pairs per GPU pair-visibility wave (524k int32 pairs = 4 MiB host RAM, matching CUDA_PAIR_CHUNK).
+_GPU_PAIR_BATCH: Final = 524_288
 
 
 def _ray_matrix_gpu(

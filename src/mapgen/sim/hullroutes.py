@@ -19,7 +19,6 @@ from __future__ import annotations
 import contextlib
 import copy
 import functools
-import gc
 import hashlib
 import json
 import logging
@@ -1222,7 +1221,6 @@ def _fields_for_requests(
         out.extend(hullfield.fields_from_hits(parts))
         del parts
     if len(requests) > batch_size:
-        gc.collect()
         trim_heap()
     return out
 
@@ -1295,7 +1293,6 @@ def _grids_for_requests(
         unique_out.extend(hullfield.device_grids_from_hits(parts, flat=on_gpu, pad_bucket=_GRID_BUCKET))
         del parts
     if not on_gpu and len(batches) > 1:
-        gc.collect()
         trim_heap()
     return [unique_out[i] for i in remap]
 
@@ -1545,7 +1542,6 @@ def _walk_shift_groups(
         )
         shift_groups = next_groups
     if not cuda_hull_links_available() and jax.default_backend() != "gpu":
-        gc.collect()
         trim_heap()  # else the freed fields and compiler memory of the groups add up to gigabytes
 
 
@@ -1733,7 +1729,6 @@ def _build_box_tiles(
             _tile_cache_put(triangles, (box_key, (float(span[0]), float(span[1]))), grid)
             built.append(_Tile(members, strides, reach, grid))
     del box_hits
-    gc.collect()
     trim_heap()
     return built
 
@@ -2589,7 +2584,8 @@ def _passable_through_doors(
         return blocked
     still = blocked_links(replace(sim, edges=edges, doors=()), open_mesh, exact=exact, _top_level=False)
     del open_mesh
-    trim_heap()
+    if not cuda_hull_links_available():
+        trim_heap()
     return (blocked - doored) | still
 
 

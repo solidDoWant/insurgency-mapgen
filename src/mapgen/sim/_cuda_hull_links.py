@@ -519,6 +519,12 @@ extern "C" __global__ void filter_nw_tris(
     const double* __restrict__ box_bounds,
     const double* __restrict__ box_zspan,
     int n_boxes,
+    double u_lo_x,
+    double u_lo_y,
+    double u_lo_z,
+    double u_hi_x,
+    double u_hi_y,
+    double u_hi_z,
     int* __restrict__ out_box,
     int* __restrict__ out_tri,
     int* __restrict__ d_count
@@ -526,22 +532,33 @@ extern "C" __global__ void filter_nw_tris(
     int t = blockIdx.x * blockDim.x + threadIdx.x;
     if (t >= n_nw) return;
 
+    double lx = nw_lo[t * 3 + 0], ly = nw_lo[t * 3 + 1], lz = nw_lo[t * 3 + 2];
+    double hx = nw_hi[t * 3 + 0], hy = nw_hi[t * 3 + 1], hz = nw_hi[t * 3 + 2];
+    if (hx < u_lo_x || lx > u_hi_x || hy < u_lo_y || ly > u_hi_y || hz < u_lo_z || lz > u_hi_z) return;
+
     const double* v = &nw_tri[t * 9];
     double v0x = v[6] - v[0], v0y = v[7] - v[1];
     double v1x = v[3] - v[0], v1y = v[4] - v[1];
     if (fabs(v0x * v1y - v1x * v0y) <= 1e-9) return;
 
-    double lx = nw_lo[t * 3 + 0], ly = nw_lo[t * 3 + 1], lz = nw_lo[t * 3 + 2];
-    double hx = nw_hi[t * 3 + 0], hy = nw_hi[t * 3 + 1], hz = nw_hi[t * 3 + 2];
-
+    int local_cnt = 0;
     for (int b = 0; b < n_boxes; ++b) {
         if (hx >= box_bounds[b * 4 + 0] && lx <= box_bounds[b * 4 + 2] &&
             hy >= box_bounds[b * 4 + 1] && ly <= box_bounds[b * 4 + 3] &&
             hz >= box_zspan[b * 2 + 0]  && lz <= box_zspan[b * 2 + 1]) {
-            int pos = atomicAdd(d_count, 1);
-            if (out_box != nullptr) {
+            ++local_cnt;
+        }
+    }
+    if (local_cnt == 0) return;
+    int pos = atomicAdd(d_count, local_cnt);
+    if (out_box != nullptr) {
+        for (int b = 0; b < n_boxes; ++b) {
+            if (hx >= box_bounds[b * 4 + 0] && lx <= box_bounds[b * 4 + 2] &&
+                hy >= box_bounds[b * 4 + 1] && ly <= box_bounds[b * 4 + 3] &&
+                hz >= box_zspan[b * 2 + 0]  && lz <= box_zspan[b * 2 + 1]) {
                 out_box[pos] = b;
                 out_tri[pos] = t;
+                ++pos;
             }
         }
     }
@@ -1812,6 +1829,10 @@ extern "C" __global__ void filter_up_tris(
     double cell,
     int axis,
     int n_boxes,
+    double u_lo_x,
+    double u_lo_y,
+    double u_hi_x,
+    double u_hi_y,
     int* __restrict__ out_box,
     int* __restrict__ out_up,
     int* __restrict__ d_count
@@ -1821,15 +1842,27 @@ extern "C" __global__ void filter_up_tris(
     if (fabs(up_normal[u * 3 + axis]) <= EDGE_D) return;
     double lx = up_lo[u * 2 + 0], ly = up_lo[u * 2 + 1];
     double hx = up_hi[u * 2 + 0], hy = up_hi[u * 2 + 1];
+    if (hx < u_lo_x || lx > u_hi_x || hy < u_lo_y || ly > u_hi_y) return;
+    int local_cnt = 0;
     for (int b = 0; b < n_boxes; ++b) {
         double cx = box_origins[b * 2 + 0], cy = box_origins[b * 2 + 1];
         double rx = cx + (box_nxs[b] - 1) * cell;
         double ry = cy + (box_nys[b] - 1) * cell;
         if (hx >= cx - cell && lx <= rx + cell && hy >= cy - cell && ly <= ry + cell) {
-            int pos = atomicAdd(d_count, 1);
-            if (out_box != nullptr) {
+            ++local_cnt;
+        }
+    }
+    if (local_cnt == 0) return;
+    int pos = atomicAdd(d_count, local_cnt);
+    if (out_box != nullptr) {
+        for (int b = 0; b < n_boxes; ++b) {
+            double cx = box_origins[b * 2 + 0], cy = box_origins[b * 2 + 1];
+            double rx = cx + (box_nxs[b] - 1) * cell;
+            double ry = cy + (box_nys[b] - 1) * cell;
+            if (hx >= cx - cell && lx <= rx + cell && hy >= cy - cell && ly <= ry + cell) {
                 out_box[pos] = b;
                 out_up[pos] = u;
+                ++pos;
             }
         }
     }
@@ -2622,6 +2655,12 @@ extern "C" __global__ void filter_boxwalk_tris(
     const double* __restrict__ link_lo,
     const double* __restrict__ link_hi,
     int n_links,
+    double u_lo_x,
+    double u_lo_y,
+    double u_lo_z,
+    double u_hi_x,
+    double u_hi_y,
+    double u_hi_z,
     int is_scatter,
     int* __restrict__ link_counts,
     const int* __restrict__ link_offsets,
@@ -2632,6 +2671,7 @@ extern "C" __global__ void filter_boxwalk_tris(
     if (t >= n_tris) return;
     double lx = tri_lo[t * 3 + 0], ly = tri_lo[t * 3 + 1], lz = tri_lo[t * 3 + 2];
     double hx = tri_hi[t * 3 + 0], hy = tri_hi[t * 3 + 1], hz = tri_hi[t * 3 + 2];
+    if (hx < u_lo_x || lx > u_hi_x || hy < u_lo_y || ly > u_hi_y || hz < u_lo_z || lz > u_hi_z) return;
     for (int k = 0; k < n_links; ++k) {
         if (lx <= link_hi[k * 3 + 0] && hx >= link_lo[k * 3 + 0] &&
             ly <= link_hi[k * 3 + 1] && hy >= link_lo[k * 3 + 1] &&
@@ -2727,6 +2767,98 @@ __device__ __forceinline__ bool bw_tri_z_span(
     return touched;
 }
 
+__device__ __forceinline__ double bw_stand_at(
+    const double* __restrict__ tri_v,
+    const double* __restrict__ tri_lo,
+    const double* __restrict__ tri_hi,
+    const int* __restrict__ link_tris,
+    int s,
+    int e,
+    double x,
+    double y,
+    double feet
+) {
+    double x_lo = x - BW_HALF, x_hi = x + BW_HALF;
+    double y_lo = y - BW_HALF, y_hi = y + BW_HALF;
+
+    double nf = d_neg_inf();
+    double under0 = nf;
+    double max_hi = nf;
+    bool any_touch = false;
+
+    for (int p = s; p < e; ++p) {
+        int ti = link_tris[p];
+        if (!(tri_lo[ti * 3 + 0] < x_hi && tri_hi[ti * 3 + 0] > x_lo &&
+              tri_lo[ti * 3 + 1] < y_hi && tri_hi[ti * 3 + 1] > y_lo)) {
+            continue;
+        }
+        if (tri_lo[ti * 3 + 2] - BW_HEIGHT >= feet || tri_hi[ti * 3 + 2] - BW_SKIN <= under0) {
+            continue;
+        }
+        double zmin, zmax;
+        if (!bw_tri_z_span(&tri_v[ti * 9], x, y, zmin, zmax)) continue;
+        double lo = zmin - BW_HEIGHT;
+        double hi = zmax - BW_SKIN;
+        if (hi <= feet && hi > under0) under0 = hi;
+        if (lo < feet && feet < hi) {
+            if (hi > max_hi) max_hi = hi;
+            any_touch = true;
+        }
+    }
+    if (!any_touch) {
+        return under0;
+    }
+    double at = max_hi;
+    if (at > feet + BW_STEP) {
+        return nf;
+    }
+
+    for (int iter = 1; iter < 64; ++iter) {
+        double next_hi = nf;
+        bool touched = false;
+        for (int p = s; p < e; ++p) {
+            int ti = link_tris[p];
+            if (!(tri_lo[ti * 3 + 0] < x_hi && tri_hi[ti * 3 + 0] > x_lo &&
+                  tri_lo[ti * 3 + 1] < y_hi && tri_hi[ti * 3 + 1] > y_lo)) {
+                continue;
+            }
+            if (tri_lo[ti * 3 + 2] - BW_HEIGHT >= at || tri_hi[ti * 3 + 2] - BW_SKIN <= at) {
+                continue;
+            }
+            double zmin, zmax;
+            if (!bw_tri_z_span(&tri_v[ti * 9], x, y, zmin, zmax)) continue;
+            double lo = zmin - BW_HEIGHT;
+            double hi = zmax - BW_SKIN;
+            if (lo < at && at < hi) {
+                if (hi > next_hi) next_hi = hi;
+                touched = true;
+            }
+        }
+        if (!touched) break;
+        at = next_hi;
+        if (at > feet + BW_STEP) {
+            return nf;
+        }
+    }
+
+    double under = under0;
+    for (int p = s; p < e; ++p) {
+        int ti = link_tris[p];
+        if (!(tri_lo[ti * 3 + 0] < x_hi && tri_hi[ti * 3 + 0] > x_lo &&
+              tri_lo[ti * 3 + 1] < y_hi && tri_hi[ti * 3 + 1] > y_lo)) {
+            continue;
+        }
+        if (tri_lo[ti * 3 + 2] - BW_SKIN > at || tri_hi[ti * 3 + 2] - BW_SKIN <= under) {
+            continue;
+        }
+        double zmin, zmax;
+        if (!bw_tri_z_span(&tri_v[ti * 9], x, y, zmin, zmax)) continue;
+        double hi = zmax - BW_SKIN;
+        if (hi <= at && hi > under) under = hi;
+    }
+    return under;
+}
+
 extern "C" __global__ void boxwalk_stand_batch(
     const double* __restrict__ tri_v,
     const double* __restrict__ tri_lo,
@@ -2744,52 +2876,222 @@ extern "C" __global__ void boxwalk_stand_batch(
     if (q >= n_queries) return;
 
     int k = q_link[q];
-    double x = q_x[q], y = q_y[q], feet = q_feet[q];
-    int s = link_offsets[k], e = link_offsets[k + 1];
-    double x_lo = x - BW_HALF, x_hi = x + BW_HALF;
-    double y_lo = y - BW_HALF, y_hi = y + BW_HALF;
+    out_z[q] = bw_stand_at(
+        tri_v,
+        tri_lo,
+        tri_hi,
+        link_tris,
+        link_offsets[k],
+        link_offsets[k + 1],
+        q_x[q],
+        q_y[q],
+        q_feet[q]
+    );
+}
 
-    double at = feet;
-    double nf = d_neg_inf();
-    for (int iter = 0; iter < 64; ++iter) {
-        double max_hi = nf;
-        bool any_touch = false;
-        for (int p = s; p < e; ++p) {
-            int ti = link_tris[p];
-            if (!(tri_lo[ti * 3 + 0] < x_hi && tri_hi[ti * 3 + 0] > x_lo &&
-                  tri_lo[ti * 3 + 1] < y_hi && tri_hi[ti * 3 + 1] > y_lo)) {
-                continue;
-            }
-            double zmin, zmax;
-            if (!bw_tri_z_span(&tri_v[ti * 9], x, y, zmin, zmax)) continue;
-            double lo = zmin - BW_HEIGHT;
-            double hi = zmax - BW_SKIN;
-            if (lo < at && at < hi) {
-                if (hi > max_hi) max_hi = hi;
-                any_touch = true;
-            }
+#define BW_BFS_BLOCK 128
+
+extern "C" __global__ void boxwalk_bfs_kernel(
+    const double* __restrict__ tri_v,
+    const double* __restrict__ tri_lo,
+    const double* __restrict__ tri_hi,
+    const int* __restrict__ link_offsets,
+    const int* __restrict__ link_tris,
+    const int* __restrict__ bfs_link_ids,
+    const double* __restrict__ origins,
+    const double* __restrict__ lows,
+    const double* __restrict__ highs,
+    const int* __restrict__ grid_imin,
+    const int* __restrict__ grid_jmin,
+    const int* __restrict__ grid_nx,
+    const int* __restrict__ grid_ny,
+    const int* __restrict__ cell_offsets,
+    const int* __restrict__ wave_offsets,
+    const int* __restrict__ wave_caps,
+    const int* __restrict__ init_wave_lens,
+    double most_fall,
+    double* __restrict__ reached_buf,
+    double* __restrict__ lowest_buf,
+    const double* __restrict__ ends_buf,
+    const unsigned char* __restrict__ has_end_buf,
+    int* __restrict__ visit_wave_buf,
+    int* __restrict__ wave_a_buf,
+    int* __restrict__ wave_b_buf,
+    unsigned char* __restrict__ out_status
+) {
+    int b = blockIdx.x;
+    int tid = threadIdx.x;
+    int k = bfs_link_ids[b];
+    int tri_s = link_offsets[k];
+    int tri_e = link_offsets[k + 1];
+
+    double ox = origins[k * 3 + 0];
+    double oy = origins[k * 3 + 1];
+    double lo_x = lows[k * 3 + 0];
+    double lo_y = lows[k * 3 + 1];
+    double hi_x = highs[k * 3 + 0];
+    double hi_y = highs[k * 3 + 1];
+
+    int imin = grid_imin[b];
+    int jmin = grid_jmin[b];
+    int nx = grid_nx[b];
+    int ny = grid_ny[b];
+    int c_off = cell_offsets[b];
+    int w_off = wave_offsets[b];
+    int w_cap = wave_caps[b];
+
+    double* reached = &reached_buf[c_off];
+    double* lowest = &lowest_buf[c_off];
+    const double* ends = &ends_buf[c_off];
+    const unsigned char* has_end = &has_end_buf[c_off];
+    int* visit_wave = &visit_wave_buf[c_off];
+    int* wave_a = &wave_a_buf[w_off];
+    int* wave_b = &wave_b_buf[w_off];
+
+    __shared__ int s_step[BW_BFS_BLOCK];
+    __shared__ double s_x[BW_BFS_BLOCK];
+    __shared__ double s_y[BW_BFS_BLOCK];
+    __shared__ double s_feet[BW_BFS_BLOCK];
+    __shared__ double s_low[BW_BFS_BLOCK];
+    __shared__ double s_z[BW_BFS_BLOCK];
+    __shared__ int s_wave_len;
+    __shared__ int s_next_len;
+    __shared__ int s_cand_cnt;
+    __shared__ int s_status;
+    __shared__ int s_w_idx;
+    __shared__ int s_d_idx;
+    __shared__ int s_cur_wave;
+
+    if (tid == 0) {
+        s_wave_len = init_wave_lens[b];
+        s_next_len = 0;
+        s_cand_cnt = 0;
+        s_status = 0;
+        s_w_idx = 0;
+        s_d_idx = 0;
+        s_cur_wave = 2;
+    }
+    __syncthreads();
+
+    int* cur_wave_arr = wave_a;
+    int* next_wave_arr = wave_b;
+    const int d_i[4] = {1, -1, 0, 0};
+    const int d_j[4] = {0, 0, 1, -1};
+
+    while (s_wave_len > 0 && s_status == 0) {
+        if (tid == 0) {
+            s_next_len = 0;
+            s_w_idx = 0;
+            s_d_idx = 0;
         }
-        if (!any_touch) break;
-        at = max_hi;
-        if (at > feet + BW_STEP) {
-            out_z[q] = nf;
-            return;
+        __syncthreads();
+
+        while (s_w_idx < s_wave_len && s_status == 0) {
+            if (tid == 0) {
+                int cnt = 0;
+                int w = s_w_idx;
+                int d = s_d_idx;
+                int cw = s_cur_wave;
+                while (w < s_wave_len && cnt < BW_BFS_BLOCK) {
+                    int place = cur_wave_arr[w];
+                    double feet = reached[place];
+                    if (d == 0 && has_end[place] && fabs(ends[place] - feet) <= BW_STEP) {
+                        s_status = 1;
+                        cnt = 0;
+                        break;
+                    }
+                    double cur_low = lowest[place];
+                    int pi = place / ny;
+                    int pj = place - pi * ny;
+                    while (d < 4 && cnt < BW_BFS_BLOCK) {
+                        int ni = pi + d_i[d];
+                        int nj = pj + d_j[d];
+                        ++d;
+                        if (ni < 0 || ni >= nx || nj < 0 || nj >= ny) continue;
+                        int step = ni * ny + nj;
+                        int vw = visit_wave[step];
+                        if (vw > 0 && vw < cw) continue;
+                        double x = ox + (double)(imin + ni) * 4.0;
+                        double y = oy + (double)(jmin + nj) * 4.0;
+                        if (lo_x <= x && x <= hi_x && lo_y <= y && y <= hi_y) {
+                            s_step[cnt] = step;
+                            s_x[cnt] = x;
+                            s_y[cnt] = y;
+                            s_feet[cnt] = feet;
+                            s_low[cnt] = cur_low;
+                            ++cnt;
+                        }
+                    }
+                    if (d >= 4) {
+                        d = 0;
+                        ++w;
+                    }
+                }
+                s_w_idx = w;
+                s_d_idx = d;
+                s_cand_cnt = cnt;
+            }
+            __syncthreads();
+
+            int cnt = s_cand_cnt;
+            if (s_status != 0) break;
+            if (cnt > 0 && tid < cnt) {
+                s_z[tid] = bw_stand_at(
+                    tri_v,
+                    tri_lo,
+                    tri_hi,
+                    link_tris,
+                    tri_s,
+                    tri_e,
+                    s_x[tid],
+                    s_y[tid],
+                    s_feet[tid]
+                );
+            }
+            __syncthreads();
+
+            if (tid == 0 && cnt > 0) {
+                int cw = s_cur_wave;
+                int nlen = s_next_len;
+                for (int c = 0; c < cnt; ++c) {
+                    double there = s_z[c];
+                    if (!d_is_finite(there)) continue;
+                    if (s_feet[c] - there >= most_fall) continue;
+                    double cur_low = s_low[c];
+                    double bottom = (cur_low < there) ? cur_low : there;
+                    int step = s_step[c];
+                    if (visit_wave[step] == 0 || bottom > lowest[step]) {
+                        reached[step] = there;
+                        lowest[step] = bottom;
+                        if (visit_wave[step] == 0) {
+                            visit_wave[step] = cw;
+                        }
+                        if (nlen >= w_cap) {
+                            s_status = 2;
+                            break;
+                        }
+                        next_wave_arr[nlen++] = step;
+                    }
+                }
+                s_next_len = nlen;
+            }
+            __syncthreads();
         }
+
+        if (s_status != 0) break;
+        int* tmp = cur_wave_arr;
+        cur_wave_arr = next_wave_arr;
+        next_wave_arr = tmp;
+        if (tid == 0) {
+            s_wave_len = s_next_len;
+            s_cur_wave += 1;
+        }
+        __syncthreads();
     }
 
-    double under = nf;
-    for (int p = s; p < e; ++p) {
-        int ti = link_tris[p];
-        if (!(tri_lo[ti * 3 + 0] < x_hi && tri_hi[ti * 3 + 0] > x_lo &&
-              tri_lo[ti * 3 + 1] < y_hi && tri_hi[ti * 3 + 1] > y_lo)) {
-            continue;
-        }
-        double zmin, zmax;
-        if (!bw_tri_z_span(&tri_v[ti * 9], x, y, zmin, zmax)) continue;
-        double hi = zmax - BW_SKIN;
-        if (hi <= at && hi > under) under = hi;
+    if (tid == 0) {
+        out_status[b] = (unsigned char)s_status;
     }
-    out_z[q] = under;
 }
 """
 
@@ -3741,17 +4043,15 @@ def _upload_non_wall_tris(
     )
 
 
-def _get_mesh_cache(rt: _CudaRuntime, ctx_id: int, triangles: MeshTriangles, cell: float) -> _CudaMeshCache:
-    openings_id = 0 if (triangles.mesh is None or triangles.mesh.openings is None) else id(triangles.mesh.openings)
-    walked_arr = None if triangles.mesh is None else triangles.mesh.walked
-    walked_id = 0 if walked_arr is None else id(walked_arr)
-    key = ("cuda_mesh_cache", float(cell), openings_id, walked_id)
-    cached = triangles._field_cache.get(key)
-    if cached is not None:
-        return cached
+def _get_static_mesh_cache(
+    rt: _CudaRuntime, ctx_id: int, triangles: MeshTriangles, cell: float
+) -> tuple[tuple[Any, ...], bool]:
+    static_key = ("cuda_static_mesh", float(cell), bool(triangles.clip))
+    static = triangles._gpu_cache.get(static_key)
+    if static is not None:
+        return static, False
 
     n_nw, d_nw_tri, d_nw_lo, d_nw_hi, d_nw_tm, d_nw_fl = _upload_non_wall_tris(rt, ctx_id, triangles, cell)
-
     up = triangles.upright
     n_up = len(up.ids)
     if n_up > 0:
@@ -3774,6 +4074,41 @@ def _get_mesh_cache(rt: _CudaRuntime, ctx_id: int, triangles: MeshTriangles, cel
 
     bvh_solid: _CudaLBVH | None = None
     bvh_clip: _CudaLBVH | None = None
+    if triangles.mesh is not None:
+        bvh_solid = _build_cuda_lbvh(rt, ctx_id, triangles.mesh, triangles.own, is_clip=False)
+        if triangles.clip:
+            bvh_clip = _build_cuda_lbvh(rt, ctx_id, triangles.mesh, triangles.own, is_clip=True)
+    static = (
+        n_nw,
+        d_nw_tri,
+        d_nw_lo,
+        d_nw_hi,
+        d_nw_tm,
+        d_nw_fl,
+        n_up,
+        d_up_tri,
+        d_up_norm,
+        d_up_lo,
+        d_up_hi,
+        n_sh,
+        d_sh_tri,
+        d_sh_lo,
+        d_sh_hi,
+        d_sh_ids,
+        bvh_solid,
+        bvh_clip,
+    )
+    triangles._gpu_cache[static_key] = static
+    return static, True
+
+
+def _get_openings_cache(
+    rt: _CudaRuntime, ctx_id: int, triangles: MeshTriangles, openings_id: int
+) -> tuple[tuple[Any, ...], bool]:
+    openings_key = ("cuda_openings_csr", openings_id, bool(triangles.clip))
+    open_entry = triangles._gpu_cache.get(openings_key)
+    if open_entry is not None:
+        return open_entry, False
     n_open_cells = 0
     d_open_keys: DeviceBuffer | None = None
     d_open_offsets: DeviceBuffer | None = None
@@ -3781,9 +4116,6 @@ def _get_mesh_cache(rt: _CudaRuntime, ctx_id: int, triangles: MeshTriangles, cel
     d_open_high: DeviceBuffer | None = None
     d_open_mask: DeviceBuffer | None = None
     if triangles.mesh is not None:
-        bvh_solid = _build_cuda_lbvh(rt, ctx_id, triangles.mesh, triangles.own, is_clip=False)
-        if triangles.clip:
-            bvh_clip = _build_cuda_lbvh(rt, ctx_id, triangles.mesh, triangles.own, is_clip=True)
         o_keys, o_offsets, o_low, o_high, o_mask = _pack_openings_csr(triangles.mesh.openings, clip=triangles.clip)
         if len(o_keys):
             n_open_cells = len(o_keys)
@@ -3792,71 +4124,34 @@ def _get_mesh_cache(rt: _CudaRuntime, ctx_id: int, triangles: MeshTriangles, cel
             d_open_low = rt.upload(ctx_id, o_low)
             d_open_high = rt.upload(ctx_id, o_high)
             d_open_mask = rt.upload(ctx_id, o_mask)
+    open_entry = (n_open_cells, d_open_keys, d_open_offsets, d_open_low, d_open_high, d_open_mask)
+    triangles._gpu_cache[openings_key] = open_entry
+    return open_entry, True
 
-    (
-        n_walked,
-        d_w_lo_x,
-        d_w_hi_x,
-        d_w_lo_y,
-        d_w_hi_y,
-        d_w_z0,
-        d_w_z1,
-        d_w_z2,
-        d_w_z3,
-        d_w_bin_off,
-        d_w_bin_ids,
-        w_gx0,
-        w_gy0,
-        w_inv_bin,
-        w_nbx,
-        w_nby,
-    ) = _upload_walked_grid(rt, ctx_id, walked_arr)
 
-    rt.sync(ctx_id)
-    cache = _CudaMeshCache(
-        cell=float(cell),
-        n_nw=n_nw,
-        nw_tri=d_nw_tri,
-        nw_lo=d_nw_lo,
-        nw_hi=d_nw_hi,
-        nw_thin_margin=d_nw_tm,
-        nw_flags=d_nw_fl,
-        n_up=n_up,
-        up_tri=d_up_tri,
-        up_normal=d_up_norm,
-        up_lo=d_up_lo,
-        up_hi=d_up_hi,
-        n_sh=n_sh,
-        sh_tri=d_sh_tri,
-        sh_lo=d_sh_lo,
-        sh_hi=d_sh_hi,
-        sh_ids=d_sh_ids,
-        bvh_solid=bvh_solid,
-        bvh_clip=bvh_clip,
-        n_open_cells=n_open_cells,
-        open_cell_keys=d_open_keys,
-        open_cell_offsets=d_open_offsets,
-        open_low=d_open_low,
-        open_high=d_open_high,
-        open_mask=d_open_mask,
-        n_walked=n_walked,
-        w_lo_x=d_w_lo_x,
-        w_hi_x=d_w_hi_x,
-        w_lo_y=d_w_lo_y,
-        w_hi_y=d_w_hi_y,
-        w_z0=d_w_z0,
-        w_z1=d_w_z1,
-        w_z2=d_w_z2,
-        w_z3=d_w_z3,
-        w_bin_off=d_w_bin_off,
-        w_bin_ids=d_w_bin_ids,
-        w_gx0=w_gx0,
-        w_gy0=w_gy0,
-        w_inv_bin=w_inv_bin,
-        w_nbx=w_nbx,
-        w_nby=w_nby,
-    )
-    triangles._field_cache[key] = cache
+def _get_mesh_cache(rt: _CudaRuntime, ctx_id: int, triangles: MeshTriangles, cell: float) -> _CudaMeshCache:
+    openings_id = 0 if (triangles.mesh is None or triangles.mesh.openings is None) else id(triangles.mesh.openings)
+    walked_arr = None if triangles.mesh is None else triangles.mesh.walked
+    walked_id = 0 if walked_arr is None else id(walked_arr)
+    gpu_cache = triangles._gpu_cache
+    key = ("cuda_mesh_cache", float(cell), openings_id, walked_id, bool(triangles.clip))
+    cached = gpu_cache.get(key)
+    if cached is not None:
+        return cached
+
+    static, sync_static = _get_static_mesh_cache(rt, ctx_id, triangles, cell)
+    open_entry, sync_open = _get_openings_cache(rt, ctx_id, triangles, openings_id)
+    walked_key = ("cuda_walked_grid", walked_id)
+    walked_entry = gpu_cache.get(walked_key)
+    sync_walked = walked_entry is None
+    if walked_entry is None:
+        walked_entry = _upload_walked_grid(rt, ctx_id, walked_arr)
+        gpu_cache[walked_key] = walked_entry
+
+    if sync_static or sync_open or sync_walked:
+        rt.sync(ctx_id)
+    cache = _CudaMeshCache(float(cell), *static, *open_entry, *walked_entry)
+    gpu_cache[key] = cache
     return cache
 
 
@@ -3888,6 +4183,16 @@ class _BatchCtx:
     n_boxes: int
     total_cells: int
     cell: float
+    u_lo_x: float = -math.inf
+    u_lo_y: float = -math.inf
+    u_lo_z: float = -math.inf
+    u_hi_x: float = math.inf
+    u_hi_y: float = math.inf
+    u_hi_z: float = math.inf
+    up_u_lo_x: float = -math.inf
+    up_u_lo_y: float = -math.inf
+    up_u_hi_x: float = math.inf
+    up_u_hi_y: float = math.inf
 
 
 @dataclass(frozen=True)
@@ -4373,6 +4678,12 @@ def _run_vertical_count_stage(
         bc.d_bounds,
         bc.d_zspan,
         bc.n_boxes,
+        bc.u_lo_x,
+        bc.u_lo_y,
+        bc.u_lo_z,
+        bc.u_hi_x,
+        bc.u_hi_y,
+        bc.u_hi_z,
         None,
         None,
         d_cnt,
@@ -4395,6 +4706,12 @@ def _run_vertical_count_stage(
         bc.d_bounds,
         bc.d_zspan,
         bc.n_boxes,
+        bc.u_lo_x,
+        bc.u_lo_y,
+        bc.u_lo_z,
+        bc.u_hi_x,
+        bc.u_hi_y,
+        bc.u_hi_z,
         d_nw_pbox,
         d_nw_ptri,
         d_cnt,
@@ -4586,6 +4903,10 @@ def _collect_thin_axis_state(
         float(bc.cell),
         axis,
         bc.n_boxes,
+        bc.up_u_lo_x,
+        bc.up_u_lo_y,
+        bc.up_u_hi_x,
+        bc.up_u_hi_y,
         None,
         None,
         d_cnt,
@@ -4610,6 +4931,10 @@ def _collect_thin_axis_state(
         float(bc.cell),
         axis,
         bc.n_boxes,
+        bc.up_u_lo_x,
+        bc.up_u_lo_y,
+        bc.up_u_hi_x,
+        bc.up_u_hi_y,
         d_up_pbox,
         d_up_pup,
         d_cnt,
@@ -4870,6 +5195,16 @@ def _prepare_batch_ctx(
         n_boxes=n_boxes,
         total_cells=cur_cell,
         cell=cell,
+        u_lo_x=float(box_bounds[:, 0].min()),
+        u_lo_y=float(box_bounds[:, 1].min()),
+        u_lo_z=float(box_zspan[:, 0].min()),
+        u_hi_x=float(box_bounds[:, 2].max()),
+        u_hi_y=float(box_bounds[:, 3].max()),
+        u_hi_z=float(box_zspan[:, 1].max()),
+        up_u_lo_x=float(origins[:, 0].min()) - float(cell),
+        up_u_lo_y=float(origins[:, 1].min()) - float(cell),
+        up_u_hi_x=float((origins[:, 0] + (nxs - 1) * float(cell)).max()) + float(cell),
+        up_u_hi_y=float((origins[:, 1] + (nys - 1) * float(cell)).max()) + float(cell),
     )
 
 
@@ -5043,7 +5378,6 @@ def _build_grids_batch_cuda(
         )
 
     _run_thin_walls_stage(bc, d_floors, d_free)
-    rt.sync(ctx_id)
     flat_buf = CudaFlatBuffer(d_floors, d_free, total_cells)
     return [
         CudaFlatGrid(flat_buf, origins[b].astype(np.float32), int(cell_offsets[b]), int(nxs[b]), int(nys[b]))
@@ -5366,7 +5700,7 @@ class _CudaBoxwalkMesh:
 
 def _get_boxwalk_mesh(rt: _CudaRuntime, ctx_id: int, triangles: MeshTriangles) -> _CudaBoxwalkMesh:
     key = "cuda_boxwalk_mesh"
-    cached = triangles._field_cache.get(key)
+    cached = triangles._gpu_cache.get(key)
     if cached is not None:
         return cached
     n = len(triangles.tri)
@@ -5380,7 +5714,7 @@ def _get_boxwalk_mesh(rt: _CudaRuntime, ctx_id: int, triangles: MeshTriangles) -
             rt.upload(ctx_id, np.ascontiguousarray(triangles.hi, dtype=np.float64)),
         )
         rt.sync(ctx_id)
-    triangles._field_cache[key] = mesh
+    triangles._gpu_cache[key] = mesh
     return mesh
 
 
@@ -5479,6 +5813,10 @@ def _bw_filter_link_tris(
     link_hi: npt.NDArray[np.float64],
 ) -> _BoxwalkCtx:
     n = len(link_lo)
+    u_lo = link_lo.min(axis=0)
+    u_hi = link_hi.max(axis=0)
+    u_lo_x, u_lo_y, u_lo_z = float(u_lo[0]), float(u_lo[1]), float(u_lo[2])
+    u_hi_x, u_hi_y, u_hi_z = float(u_hi[0]), float(u_hi[1]), float(u_hi[2])
     d_link_lo = rt.upload(ctx_id, link_lo)
     d_link_hi = rt.upload(ctx_id, link_hi)
     d_lcnt = rt.alloc(n * 4)
@@ -5495,6 +5833,12 @@ def _bw_filter_link_tris(
         d_link_lo,
         d_link_hi,
         n,
+        u_lo_x,
+        u_lo_y,
+        u_lo_z,
+        u_hi_x,
+        u_hi_y,
+        u_hi_z,
         0,
         d_lcnt,
         None,
@@ -5517,6 +5861,12 @@ def _bw_filter_link_tris(
             d_link_lo,
             d_link_hi,
             n,
+            u_lo_x,
+            u_lo_y,
+            u_lo_z,
+            u_hi_x,
+            u_hi_y,
+            u_hi_z,
             1,
             d_lcnt,
             d_link_off,
@@ -5573,6 +5923,197 @@ def _bw_expand_wave(
     return queries, q_meta, next_waves
 
 
+_BW_BFS_MAX_CELLS_PER_LINK: Final = 65_536
+_BW_BFS_MAX_BATCH_CELLS: Final = 4_000_000
+_BW_BFS_BLOCK: Final = 128
+
+
+def _bw_plan_bfs_batches(
+    active: list[int],
+    ends_list: list[dict[tuple[int, int], float]],
+    reached_list: list[dict[tuple[int, int], float]],
+    *,
+    origins: npt.NDArray[np.float64],
+    lows: npt.NDArray[np.float64],
+    highs: npt.NDArray[np.float64],
+) -> tuple[list[list[tuple[int, int, int, int, int]]], list[int]]:
+    gpu_specs: list[tuple[int, int, int, int, int]] = []
+    fallback: list[int] = []
+    for k in active:
+        ox, oy = float(origins[k, 0]), float(origins[k, 1])
+        imin = math.floor((float(lows[k, 0]) - ox) / _BW_MOVE) - 1
+        imax = math.ceil((float(highs[k, 0]) - ox) / _BW_MOVE) + 1
+        jmin = math.floor((float(lows[k, 1]) - oy) / _BW_MOVE) - 1
+        jmax = math.ceil((float(highs[k, 1]) - oy) / _BW_MOVE) + 1
+        for ii, jj in (*reached_list[k], *ends_list[k]):
+            imin, imax = min(imin, ii), max(imax, ii)
+            jmin, jmax = min(jmin, jj), max(jmax, jj)
+        nx, ny = imax - imin + 1, jmax - jmin + 1
+        if nx * ny > _BW_BFS_MAX_CELLS_PER_LINK:
+            fallback.append(k)
+        else:
+            gpu_specs.append((k, imin, jmin, nx, ny))
+
+    batches: list[list[tuple[int, int, int, int, int]]] = []
+    cur_batch: list[tuple[int, int, int, int, int]] = []
+    cur_cells = 0
+    for spec in gpu_specs:
+        nc = spec[3] * spec[4]
+        if cur_batch and cur_cells + nc > _BW_BFS_MAX_BATCH_CELLS:
+            batches.append(cur_batch)
+            cur_batch = []
+            cur_cells = 0
+        cur_batch.append(spec)
+        cur_cells += nc
+    if cur_batch:
+        batches.append(cur_batch)
+    return batches, fallback
+
+
+def _bw_launch_bfs_batch(
+    bw: _BoxwalkCtx,
+    batch: list[tuple[int, int, int, int, int]],
+    ends_list: list[dict[tuple[int, int], float]],
+    reached_list: list[dict[tuple[int, int], float]],
+    *,
+    d_origins: DeviceBuffer,
+    d_lows: DeviceBuffer,
+    d_highs: DeviceBuffer,
+    most_fall: float,
+) -> tuple[npt.NDArray[np.int32], npt.NDArray[np.uint8]]:
+    rt, ctx_id = bw.rt, bw.ctx_id
+    nb = len(batch)
+    bfs_ids = np.array([s[0] for s in batch], dtype=np.int32)
+    imins = np.array([s[1] for s in batch], dtype=np.int32)
+    jmins = np.array([s[2] for s in batch], dtype=np.int32)
+    nxs = np.array([s[3] for s in batch], dtype=np.int32)
+    nys = np.array([s[4] for s in batch], dtype=np.int32)
+    init_lens = np.array([len(reached_list[s[0]]) for s in batch], dtype=np.int32)
+    cell_counts = nxs * nys
+    wave_caps = np.maximum(2 * cell_counts, init_lens + 16).astype(np.int32)
+    cell_offs = np.zeros(nb, dtype=np.int32)
+    wave_offs = np.zeros(nb, dtype=np.int32)
+    if nb > 1:
+        np.cumsum(cell_counts[:-1], out=cell_offs[1:])
+        np.cumsum(wave_caps[:-1], out=wave_offs[1:])
+    c_cur = int(cell_counts.sum())
+    w_cur = int(wave_caps.sum())
+
+    reached_buf = np.zeros(c_cur, dtype=np.float64)
+    lowest_buf = np.zeros(c_cur, dtype=np.float64)
+    ends_buf = np.zeros(c_cur, dtype=np.float64)
+    has_end_buf = np.zeros(c_cur, dtype=np.uint8)
+    visit_wave_buf = np.zeros(c_cur, dtype=np.int32)
+    wave_a_buf = np.zeros(w_cur, dtype=np.int32)
+    for b, (k, imin, jmin, _, ny) in enumerate(batch):
+        c_off, w_off = int(cell_offs[b]), int(wave_offs[b])
+        for (ii, jj), z_val in ends_list[k].items():
+            idx = (ii - imin) * ny + (jj - jmin)
+            ends_buf[c_off + idx] = z_val
+            has_end_buf[c_off + idx] = 1
+        for wi, ((ii, jj), z_val) in enumerate(reached_list[k].items()):
+            idx = (ii - imin) * ny + (jj - jmin)
+            reached_buf[c_off + idx] = z_val
+            lowest_buf[c_off + idx] = z_val
+            visit_wave_buf[c_off + idx] = 1
+            wave_a_buf[w_off + wi] = idx
+
+    tmp_bufs = (
+        rt.upload(ctx_id, bfs_ids),
+        rt.upload(ctx_id, imins),
+        rt.upload(ctx_id, jmins),
+        rt.upload(ctx_id, nxs),
+        rt.upload(ctx_id, nys),
+        rt.upload(ctx_id, cell_offs),
+        rt.upload(ctx_id, wave_offs),
+        rt.upload(ctx_id, wave_caps),
+        rt.upload(ctx_id, init_lens),
+        rt.upload(ctx_id, reached_buf),
+        rt.upload(ctx_id, lowest_buf),
+        rt.upload(ctx_id, ends_buf),
+        rt.upload(ctx_id, has_end_buf),
+        rt.upload(ctx_id, visit_wave_buf),
+        rt.upload(ctx_id, wave_a_buf),
+        rt.alloc(max(1, w_cur) * 4),
+    )
+    d_status = rt.alloc(nb)
+    rt.launch(
+        ctx_id,
+        "boxwalk_bfs_kernel",
+        nb,
+        _BW_BFS_BLOCK,
+        bw.bw_mesh.tri_v,
+        bw.bw_mesh.tri_lo,
+        bw.bw_mesh.tri_hi,
+        bw.d_link_off,
+        bw.d_link_tris,
+        tmp_bufs[0],
+        d_origins,
+        d_lows,
+        d_highs,
+        tmp_bufs[1],
+        tmp_bufs[2],
+        tmp_bufs[3],
+        tmp_bufs[4],
+        tmp_bufs[5],
+        tmp_bufs[6],
+        tmp_bufs[7],
+        tmp_bufs[8],
+        float(most_fall),
+        tmp_bufs[9],
+        tmp_bufs[10],
+        tmp_bufs[11],
+        tmp_bufs[12],
+        tmp_bufs[13],
+        tmp_bufs[14],
+        tmp_bufs[15],
+        d_status,
+    )
+    statuses = rt.dtoh(ctx_id, d_status, (nb,), np.uint8)
+    del tmp_bufs
+    return bfs_ids, statuses
+
+
+def _bw_run_bfs_gpu(
+    bw: _BoxwalkCtx,
+    active: list[int],
+    ends_list: list[dict[tuple[int, int], float]],
+    reached_list: list[dict[tuple[int, int], float]],
+    *,
+    origins: npt.NDArray[np.float64],
+    lows: npt.NDArray[np.float64],
+    highs: npt.NDArray[np.float64],
+    most_fall: float,
+    passed: npt.NDArray[np.bool_],
+) -> list[int]:
+    """Run exact GPU-native block-per-link BFS for `finite_rise=False`; returns any links needing host fallback."""
+    batches, fallback = _bw_plan_bfs_batches(active, ends_list, reached_list, origins=origins, lows=lows, highs=highs)
+    if not batches:
+        return fallback
+    rt, ctx_id = bw.rt, bw.ctx_id
+    d_origins = rt.upload(ctx_id, np.ascontiguousarray(origins, dtype=np.float64))
+    d_lows = rt.upload(ctx_id, np.ascontiguousarray(lows, dtype=np.float64))
+    d_highs = rt.upload(ctx_id, np.ascontiguousarray(highs, dtype=np.float64))
+    for batch in batches:
+        bfs_ids, statuses = _bw_launch_bfs_batch(
+            bw,
+            batch,
+            ends_list,
+            reached_list,
+            d_origins=d_origins,
+            d_lows=d_lows,
+            d_highs=d_highs,
+            most_fall=most_fall,
+        )
+        for b, st in enumerate(statuses.tolist()):
+            k = int(bfs_ids[b])
+            if st == 1:
+                passed[k] = True
+            elif st == 2:
+                fallback.append(k)
+    return fallback
+
+
 def cuda_box_walks_many(
     triangles: MeshTriangles,
     sources: npt.NDArray[np.float64],
@@ -5616,6 +6157,18 @@ def cuda_box_walks_many(
         finite_rise = math.isfinite(most_rise)
 
         active = [k for k in range(n) if waves[k] and ends_list[k]]
+        if active and not finite_rise:
+            active = _bw_run_bfs_gpu(
+                bw,
+                active,
+                ends_list,
+                reached_list,
+                origins=origins,
+                lows=lows,
+                highs=highs,
+                most_fall=most_fall,
+                passed=passed,
+            )
         while active:
             queries, q_meta, next_waves = _bw_expand_wave(
                 active,
