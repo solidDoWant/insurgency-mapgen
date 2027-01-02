@@ -123,18 +123,18 @@ def test_decode_flat_action_mapping_clipping_and_idle_opponents() -> None:
     controlled = 2
 
     raw = jnp.zeros((batch_size, FLAT_ACTION_DIM), dtype=jnp.float32)
-    # Row 0: saturated out-of-range inputs -> clipped safely, crouch, lean left, fire/deploy/underhand.
+    # Row 0: saturated out-of-range inputs -> clipped safely, crouch ([0, 1, 0]), lean left, fire/deploy/underhand.
     raw = raw.at[0, :16].set(
         jnp.asarray(
-            [5.0, -3.0, 2.0, -2.0, -0.8, -0.9, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.9, 0.9, 0.0, 0.0],
+            [5.0, -3.0, 2.0, -2.0, 0.0, 1.0, 0.0, -0.9, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.9, 0.9],
             dtype=jnp.float32,
         )
     )
     # Row 1: neutral zeros -> stand, lean center, all booleans False.
-    # Row 2: prone, lean right, no deploy/underhand.
+    # Row 2: prone ([0, 0, 1]), lean right, no deploy/underhand.
     raw = raw.at[2, :16].set(
         jnp.asarray(
-            [-0.5, 0.25, -0.5, 0.5, 0.8, 0.9, -1.0, -1.0, -1.0, -1.0, -1.0, -1.0, 0.2, -0.2, 0.0, 0.0],
+            [-0.5, 0.25, -0.5, 0.5, 0.0, 0.0, 1.0, 0.9, -1.0, -1.0, -1.0, -1.0, -1.0, -1.0, 0.2, -0.2],
             dtype=jnp.float32,
         )
     )
