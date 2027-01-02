@@ -123,28 +123,30 @@ def _objective_nav_progress_per_agent(
     zones = tables.objective_zones
     if zones is None:
         return jnp.zeros(prev_state.agents.alive.shape, dtype=jnp.float32)
-    batch_size = int(prev_state.agents.alive.shape[0])
-    b_idx = jnp.arange(batch_size, dtype=jnp.int32)
-    if zones.ndim == 3:
-        safe_stage = jnp.clip(prev_state.objectives.stage.astype(jnp.int32), 0, int(zones.shape[1]) - 1)
-        obj_xyz = zones[b_idx, safe_stage, :3].astype(jnp.float32)
-    else:
-        safe_stage = jnp.clip(prev_state.objectives.stage.astype(jnp.int32), 0, int(zones.shape[0]) - 1)
-        obj_xyz = zones[safe_stage, :3].astype(jnp.float32)
-
-    centers = tables.area_centers.astype(jnp.float32)
-    area_cap = int(centers.shape[-2])
+    area_cap = int(tables.area_centers.shape[-2])
     if area_cap == 0:
         return jnp.zeros(prev_state.agents.alive.shape, dtype=jnp.float32)
-    area_ids = jnp.arange(area_cap, dtype=jnp.int32)
-    if centers.ndim == 3:
-        valid_area = area_ids[None, :] < tables.num_areas[:, None]
-        diff = centers - obj_xyz[:, None, :]
-    else:
-        valid_area = area_ids[None, :] < jnp.broadcast_to(tables.num_areas, (batch_size,))[:, None]
-        diff = centers[None, :, :] - obj_xyz[:, None, :]
-    d2 = jnp.sum(diff * diff, axis=-1)
-    fallback_obj_area = jnp.argmin(jnp.where(valid_area, d2, jnp.float32(jnp.inf)), axis=-1).astype(jnp.int32)
+    batch_size = int(prev_state.agents.alive.shape[0])
+    b_idx = jnp.arange(batch_size, dtype=jnp.int32)
+
+    def _compute_fallback_obj_area(_: None) -> jax.Array:
+        if zones.ndim == 3:
+            safe_stage = jnp.clip(prev_state.objectives.stage.astype(jnp.int32), 0, int(zones.shape[1]) - 1)
+            obj_xyz = zones[b_idx, safe_stage, :3].astype(jnp.float32)
+        else:
+            safe_stage = jnp.clip(prev_state.objectives.stage.astype(jnp.int32), 0, int(zones.shape[0]) - 1)
+            obj_xyz = zones[safe_stage, :3].astype(jnp.float32)
+        centers = tables.area_centers.astype(jnp.float32)
+        area_ids = jnp.arange(area_cap, dtype=jnp.int32)
+        if centers.ndim == 3:
+            valid_area = area_ids[None, :] < tables.num_areas[:, None]
+            diff = centers - obj_xyz[:, None, :]
+        else:
+            valid_area = area_ids[None, :] < jnp.broadcast_to(tables.num_areas, (batch_size,))[:, None]
+            diff = centers[None, :, :] - obj_xyz[:, None, :]
+        d2 = jnp.sum(diff * diff, axis=-1)
+        return jnp.argmin(jnp.where(valid_area, d2, jnp.float32(jnp.inf)), axis=-1).astype(jnp.int32)
+
     if tables.objective_area_idx is not None and int(tables.objective_area_idx.shape[-1]) > 0:
         obj_areas = tables.objective_area_idx
         if obj_areas.ndim == 2:
@@ -153,13 +155,15 @@ def _objective_nav_progress_per_agent(
         else:
             o_stage = jnp.clip(prev_state.objectives.stage.astype(jnp.int32), 0, int(obj_areas.shape[0]) - 1)
             precomputed_obj = obj_areas[o_stage].astype(jnp.int32)
-        obj_area = jnp.where(
-            (precomputed_obj >= 0) & (precomputed_obj < area_cap),
-            precomputed_obj,
-            fallback_obj_area,
+        precomputed_valid = (precomputed_obj >= 0) & (precomputed_obj < area_cap)
+        obj_area = jax.lax.cond(
+            jnp.all(precomputed_valid),
+            lambda _: precomputed_obj,
+            lambda _: jnp.where(precomputed_valid, precomputed_obj, _compute_fallback_obj_area(None)),
+            operand=None,
         )
     else:
-        obj_area = fallback_obj_area
+        obj_area = _compute_fallback_obj_area(None)
 
     prev_area = prev_state.agents.area_idx.astype(jnp.int32)
     next_area = next_state.agents.area_idx.astype(jnp.int32)
@@ -260,16 +264,25 @@ def compute_dense_step_shaping(
     if tables is not None:
         dyn_nav_scale = tables.nav_progress_scale
         if dyn_nav_scale is not None:
-            nav_delta = _reduce_controlled_metric(
-                _objective_nav_progress_per_agent(prev_state, next_state, tables),
-                controlled_agent=controlled_agent,
-                controlled_mask=controlled_mask,
-            )
             scale_f = jnp.asarray(dyn_nav_scale, dtype=jnp.float32)
-            nav_rew = jnp.where(
-                scale_f > jnp.float32(0.0),
-                scale_f * jnp.where(is_att, nav_delta, jnp.float32(0.0)),
-                jnp.float32(0.0),
+
+            def _compute_dyn_nav(_: None) -> jax.Array:
+                nav_delta = _reduce_controlled_metric(
+                    _objective_nav_progress_per_agent(prev_state, next_state, tables),
+                    controlled_agent=controlled_agent,
+                    controlled_mask=controlled_mask,
+                )
+                return jnp.where(
+                    scale_f > jnp.float32(0.0),
+                    scale_f * jnp.where(is_att, nav_delta, jnp.float32(0.0)),
+                    jnp.float32(0.0),
+                ).astype(jnp.float32)
+
+            nav_rew = jax.lax.cond(
+                jnp.any(scale_f > jnp.float32(0.0)),
+                _compute_dyn_nav,
+                lambda _: jnp.zeros_like(dmg),
+                operand=None,
             )
         elif shaping.nav_progress_scale > 0.0:
             nav_delta = _reduce_controlled_metric(
@@ -372,12 +385,21 @@ def compute_dense_step_shaping_per_agent(
     if tables is not None:
         dyn_nav_scale = tables.nav_progress_scale
         if dyn_nav_scale is not None:
-            nav_delta = _objective_nav_progress_per_agent(prev_state, next_state, tables)
             scale_f = jnp.asarray(dyn_nav_scale, dtype=jnp.float32)
-            nav_rew = jnp.where(
-                scale_f > jnp.float32(0.0),
-                scale_f * jnp.where(is_att, nav_delta, jnp.float32(0.0)),
-                jnp.float32(0.0),
+
+            def _compute_dyn_nav_per_agent(_: None) -> jax.Array:
+                nav_delta = _objective_nav_progress_per_agent(prev_state, next_state, tables)
+                return jnp.where(
+                    scale_f > jnp.float32(0.0),
+                    scale_f * jnp.where(is_att, nav_delta, jnp.float32(0.0)),
+                    jnp.float32(0.0),
+                ).astype(jnp.float32)
+
+            nav_rew = jax.lax.cond(
+                jnp.any(scale_f > jnp.float32(0.0)),
+                _compute_dyn_nav_per_agent,
+                lambda _: jnp.zeros_like(dmg),
+                operand=None,
             )
         elif shaping.nav_progress_scale > 0.0:
             nav_delta = _objective_nav_progress_per_agent(prev_state, next_state, tables)

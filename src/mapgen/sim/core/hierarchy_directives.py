@@ -1260,7 +1260,16 @@ def _classify_route_distance_bm(
         & jnp.isfinite(rem_walk)
         & (rem_walk < jnp.float32(_NAV_DIST_FINITE_LIMIT))
     )
-    straight_free = (~same_area) & (~walk_ok) & _straight_line_is_free_bm(pos_xy, cur_i, target_xy, tgt_i, tables)
+    if tables.hull_sdf_stand is None:
+        straight_free = jnp.zeros(cur_area.shape, dtype=jnp.bool_)
+    else:
+        need_straight_check = (~same_area) & (~walk_ok)
+        straight_free = jax.lax.cond(
+            jnp.any(need_straight_check),
+            lambda _: need_straight_check & _straight_line_is_free_bm(pos_xy, cur_i, target_xy, tgt_i, tables),
+            lambda _: jnp.zeros(cur_area.shape, dtype=jnp.bool_),
+            operand=None,
+        )
     dist_to_next = jnp.hypot(pos_xy[..., 0] - next_center_xy[..., 0], pos_xy[..., 1] - next_center_xy[..., 1])
     safe_rem = jnp.where(walk_ok, rem_walk, jnp.float32(0.0))
     route_dist = jnp.where(
@@ -1293,12 +1302,13 @@ def _order_route_progress(
     *,
     tables: SimStaticTables | None,
     delta_clip: float,
+    target_area: jax.Array | None = None,
 ) -> tuple[jax.Array, jax.Array, jax.Array]:
     """Compute clipped smooth route-distance progress ``(dist_delta, next_dist, reachable)``.
 
     Accepts either single-agent ``[B, 2]`` / ``[B]`` or multi-agent ``[B, M, 2]`` / ``[B, M]``
     inputs and preserves the leading shape. Falls back to straight-line ``hypot`` when
-    ``tables is None``.
+    ``tables is None``. When ``target_area`` is provided, skips ``_resolve_target_area_xy``.
     """
     squeeze_m = prev_xy.ndim == 2
     if tables is None:
@@ -1313,9 +1323,14 @@ def _order_route_progress(
     n_area = next_area[:, None] if squeeze_m else next_area
     t_xy = target_xy[:, None, :] if squeeze_m else target_xy
 
-    target_area = _resolve_target_area_xy(t_xy, tables)
-    prev_d, prev_reach = _smooth_route_distance_bm(p_xy, p_area, t_xy, target_area, tables)
-    next_d, next_reach = _smooth_route_distance_bm(n_xy, n_area, t_xy, target_area, tables)
+    if target_area is None:
+        resolved_target_area = _resolve_target_area_xy(t_xy, tables)
+    else:
+        resolved_target_area = (target_area[:, None] if squeeze_m and target_area.ndim == 1 else target_area).astype(
+            jnp.int32
+        )
+    prev_d, prev_reach = _smooth_route_distance_bm(p_xy, p_area, t_xy, resolved_target_area, tables)
+    next_d, next_reach = _smooth_route_distance_bm(n_xy, n_area, t_xy, resolved_target_area, tables)
     both_reach = prev_reach & next_reach
     raw_delta = jnp.where(both_reach, prev_d - next_d, jnp.float32(0.0))
     delta = jnp.clip(raw_delta, jnp.float32(-delta_clip), jnp.float32(delta_clip))
@@ -2039,6 +2054,7 @@ def _l2_order_progress_reward(
     n_att: int | None = None,
     controlled_agent: int = 0,
     scale: float = 1.0,
+    target_area: jax.Array | None = None,
 ) -> jax.Array:
     """Compute per-tick outcome-based order-progress reward for L2-order-conditioned L1 training.
 
@@ -2082,6 +2098,7 @@ def _l2_order_progress_reward(
         target_xy,
         tables=tables,
         delta_clip=_L2_ORDER_DELTA_CLIP,
+        target_area=target_area,
     )
     urg_weight = jnp.float32(0.5) + jnp.float32(0.5) * jnp.clip(urgency, jnp.float32(0.0), jnp.float32(1.0))
 
@@ -2131,8 +2148,17 @@ def _maybe_renew_l2_orders(
     renew_mask = (next_state.tick > jnp.int32(0)) & (
         (next_state.tick // jnp.int32(_L2_ORDER_RENEW_TICKS)) != (prev_tick // jnp.int32(_L2_ORDER_RENEW_TICKS))
     )
-    fresh_orders = sample_synthetic_l2_orders(key, next_state, tables, dropout_prob=dropout_prob)
-    next_orders = _select_lane_mask(renew_mask, fresh_orders, prev_orders)
+
+    def _do_renew(operand: tuple[PRNGKey, BotOrder]) -> BotOrder:
+        key_in, cur_orders = operand
+        fresh_orders = sample_synthetic_l2_orders(key_in, next_state, tables, dropout_prob=dropout_prob)
+        return _select_lane_mask(renew_mask, fresh_orders, cur_orders)
+
+    def _skip_renew(operand: tuple[PRNGKey, BotOrder]) -> BotOrder:
+        _, cur_orders = operand
+        return cur_orders
+
+    next_orders = jax.lax.cond(jnp.any(renew_mask), _do_renew, _skip_renew, (key, prev_orders))
     proj = project_l2_order_obs(next_orders, next_state.agents)
     ord_obs = proj[:, :n_att, :] if n_att is not None else proj[:, controlled_agent, :]
     refreshed_obs = jnp.concatenate([final_obs[..., :base_obs_dim], ord_obs], axis=-1)
