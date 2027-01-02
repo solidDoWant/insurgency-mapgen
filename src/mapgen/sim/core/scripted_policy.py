@@ -59,6 +59,8 @@ from mapgen.sim.core.state import (
     SimConfig,
     SimState,
     SimStaticTables,
+    lookup_walk_dist,
+    lookup_walk_next,
     valid_mask,
 )
 from mapgen.sim.core.step import (
@@ -945,6 +947,26 @@ def _resolve_goal_area(
     else:
         d2 = _weighted_d2_3d(centers[None, None, :, :], obj_xyz_bc)
         valid_bc = area_valid[None, None, :]
+    if tables.walk_target_col is not None and tables.walk_target_areas is not None:
+        wta = tables.walk_target_areas.astype(jnp.int32)
+        col_areas = wta[:, None, :] if wta.ndim == 2 else wta[None, None, :]
+        safe_col_areas = jnp.clip(col_areas, 0, area_cap - 1)
+        col_centers = centers[b_idx[:, :, None], safe_col_areas, :] if centers.ndim == 3 else centers[safe_col_areas]
+        col_valid = (
+            (col_areas >= 0)
+            & (col_areas < area_cap)
+            & (area_valid[b_idx[:, :, None], safe_col_areas] if area_valid.ndim == 2 else area_valid[safe_col_areas])
+        )
+        wd_row = tables.walk_dist[b_idx, cur_area, :] if tables.walk_dist.ndim == 3 else tables.walk_dist[cur_area, :]
+        col_reach = col_valid & jnp.isfinite(wd_row)
+        d2_cols = _weighted_d2_3d(col_centers, obj_xyz_bc)
+        best_k = _pick_masked_argmin(d2_cols, col_reach, col_valid)
+        chosen_k = jnp.take_along_axis(
+            jnp.broadcast_to(safe_col_areas, (*cur_area.shape, int(wta.shape[-1]))),
+            best_k[..., None],
+            axis=-1,
+        )[..., 0]
+        return jnp.where(jnp.any(col_reach, axis=-1), chosen_k, _pick_masked_argmin(d2, valid_bc))
     if tables.walk_dist.ndim == 3:
         reachable = valid_bc & jnp.isfinite(tables.walk_dist[b_idx, cur_area, :])
     else:
@@ -1023,10 +1045,7 @@ def _resolve_lane_point_area(
         zw = jnp.float32(_Z_DISTANCE_WEIGHT)
         d2 = (diff[..., 0] ** 2 + diff[..., 1] ** 2 + (zw * diff[..., 2]) ** 2).astype(jnp.float32)
         safe_anchor = jnp.clip(anchor_area.astype(jnp.int32), 0, area_cap - 1)
-        if tables.walk_dist.ndim == 3:
-            cand_wd = tables.walk_dist[b_idx_1d[:, None], safe_anchor[:, None], safe_cands]
-        else:
-            cand_wd = tables.walk_dist[safe_anchor[:, None], safe_cands]
+        cand_wd = lookup_walk_dist(tables, safe_anchor[:, None], safe_cands, b_idx=b_idx_1d[:, None])
         cand_reach = cand_valid & jnp.isfinite(cand_wd)
         best_k = _pick_masked_argmin(d2, cand_reach, cand_valid)
         chosen = jnp.take_along_axis(all_cands, best_k[:, None], axis=-1)[:, 0]
@@ -1037,6 +1056,22 @@ def _resolve_lane_point_area(
     d2 = _weighted_d2_3d(centers, point_xyz) if centers.ndim == 3 else _weighted_d2_3d(centers[None, :, :], point_xyz)
     safe_anchor = jnp.clip(anchor_area.astype(jnp.int32), 0, area_cap - 1)
     b_idx_1d = jnp.arange(batch_size, dtype=jnp.int32)
+    if tables.walk_target_col is not None and tables.walk_target_areas is not None:
+        wta = tables.walk_target_areas.astype(jnp.int32)
+        col_areas = wta if wta.ndim == 2 else jnp.broadcast_to(wta[None, :], (batch_size, int(wta.shape[-1])))
+        safe_col_areas = jnp.clip(col_areas, 0, area_cap - 1)
+        col_centers = centers[b_idx_1d[:, None], safe_col_areas, :] if centers.ndim == 3 else centers[safe_col_areas]
+        col_valid = (col_areas >= 0) & (col_areas < area_cap) & valid_b[b_idx_1d[:, None], safe_col_areas]
+        wd_from_anchor = (
+            tables.walk_dist[b_idx_1d, safe_anchor, :]
+            if tables.walk_dist.ndim == 3
+            else tables.walk_dist[safe_anchor, :]
+        )
+        col_reach = col_valid & jnp.isfinite(wd_from_anchor)
+        d2_cols = _weighted_d2_3d(col_centers, point_xyz)
+        best_k = _pick_masked_argmin(d2_cols, col_reach, col_valid)
+        chosen_k = safe_col_areas[b_idx_1d, best_k]
+        return jnp.where(jnp.any(col_reach, axis=-1), chosen_k, _pick_masked_argmin(d2, valid_b))
     wd_from_anchor = (
         tables.walk_dist[b_idx_1d, safe_anchor, :] if tables.walk_dist.ndim == 3 else tables.walk_dist[safe_anchor, :]
     )
@@ -1068,10 +1103,7 @@ def _resolve_agent_point_area(
         zw = jnp.float32(_Z_DISTANCE_WEIGHT)
         d2 = (diff[..., 0] ** 2 + diff[..., 1] ** 2 + (zw * diff[..., 2]) ** 2).astype(jnp.float32)
         safe_cur = jnp.clip(cur_area.astype(jnp.int32), 0, area_cap - 1)
-        if tables.walk_dist.ndim == 3:
-            cand_wd = tables.walk_dist[b_idx[:, :, None], safe_cur[..., None], safe_cands]
-        else:
-            cand_wd = tables.walk_dist[safe_cur[..., None], safe_cands]
+        cand_wd = lookup_walk_dist(tables, safe_cur[..., None], safe_cands, b_idx=b_idx[:, :, None])
         cand_reach = cand_valid & jnp.isfinite(cand_wd)
         best_k = _pick_masked_argmin(d2, cand_reach, cand_valid)
         chosen = jnp.take_along_axis(all_cands, best_k[..., None], axis=-1)[..., 0]
@@ -1084,6 +1116,26 @@ def _resolve_agent_point_area(
     else:
         d2 = _weighted_d2_3d(centers[None, None, :, :], point_xyz)
         valid_bc = area_valid[:, None, :] if area_valid.ndim == 2 else area_valid[None, None, :]
+    if tables.walk_target_col is not None and tables.walk_target_areas is not None:
+        wta = tables.walk_target_areas.astype(jnp.int32)
+        col_areas = wta[:, None, :] if wta.ndim == 2 else wta[None, None, :]
+        safe_col_areas = jnp.clip(col_areas, 0, area_cap - 1)
+        col_centers = centers[b_idx[:, :, None], safe_col_areas, :] if centers.ndim == 3 else centers[safe_col_areas]
+        col_valid = (
+            (col_areas >= 0)
+            & (col_areas < area_cap)
+            & (area_valid[b_idx[:, :, None], safe_col_areas] if area_valid.ndim == 2 else area_valid[safe_col_areas])
+        )
+        wd_row = tables.walk_dist[b_idx, cur_area, :] if tables.walk_dist.ndim == 3 else tables.walk_dist[cur_area, :]
+        col_reach = col_valid & jnp.isfinite(wd_row)
+        d2_cols = _weighted_d2_3d(col_centers, point_xyz)
+        best_k = _pick_masked_argmin(d2_cols, col_reach, col_valid)
+        chosen_k = jnp.take_along_axis(
+            jnp.broadcast_to(safe_col_areas, (*cur_area.shape, int(wta.shape[-1]))),
+            best_k[..., None],
+            axis=-1,
+        )[..., 0]
+        return jnp.where(jnp.any(col_reach, axis=-1), chosen_k, _pick_masked_argmin(d2, valid_bc))
     if tables.walk_dist.ndim == 3:
         reachable = valid_bc & jnp.isfinite(tables.walk_dist[b_idx, cur_area, :])
     else:
@@ -1122,10 +1174,22 @@ def _patrol_waypoints(
         tables.walk_dist[b_idx_1d, safe_att, :] if tables.walk_dist.ndim == 3 else tables.walk_dist[safe_att, :]
     ).astype(jnp.float32)
 
-    route_len = d_obj[b_idx_1d, safe_att]
+    route_len = lookup_walk_dist(tables, safe_obj, safe_att, b_idx=b_idx_1d)
     has_route = jnp.isfinite(route_len) & (route_len > jnp.float32(1.0)) & (safe_obj != safe_att)
     safe_len = jnp.where(has_route, route_len, jnp.float32(1.0))
-    corridor_mask = valid_b & jnp.isfinite(d_obj) & jnp.isfinite(d_att)
+
+    if tables.walk_target_col is not None and tables.walk_target_areas is not None:
+        wta = tables.walk_target_areas.astype(jnp.int32)
+        col_areas = wta if wta.ndim == 2 else jnp.broadcast_to(wta[None, :], (batch_size, int(wta.shape[-1])))
+        safe_col_areas = jnp.clip(col_areas, 0, area_cap - 1)
+        cand_valid = (col_areas >= 0) & (col_areas < area_cap) & valid_b[b_idx_1d[:, None], safe_col_areas]
+        cand_centers = centers_b[b_idx_1d[:, None], safe_col_areas, :]
+    else:
+        safe_col_areas = None
+        cand_valid = valid_b
+        cand_centers = centers_b
+
+    corridor_mask = cand_valid & jnp.isfinite(d_obj) & jnp.isfinite(d_att)
 
     progress = jnp.clip(
         jnp.float32(0.5) * (jnp.float32(1.0) + (d_obj - d_att) / safe_len[:, None]),
@@ -1135,15 +1199,20 @@ def _patrol_waypoints(
     detour_frac = jnp.maximum(d_obj + d_att - safe_len[:, None], jnp.float32(0.0)) / safe_len[:, None]
     axis_xy, _ = _normalize_xy(att_spawn_xyz[:, :2] - obj_xyz[:, :2])
     perp_xy = jnp.stack([-axis_xy[:, 1], axis_xy[:, 0]], axis=-1)
-    rel_xy = centers_b[..., :2] - obj_xyz[:, None, :2]
+    rel_xy = cand_centers[..., :2] - obj_xyz[:, None, :2]
     lat = jnp.sum(rel_xy * perp_xy[:, None, :], axis=-1)
     lat_frac = jnp.clip(lat / safe_len[:, None], jnp.float32(-0.5), jnp.float32(0.5))
 
     wp0 = jnp.where(has_route, safe_att, safe_obj)
     score1 = jnp.abs(progress - jnp.float32(0.65)) + jnp.float32(0.35) * detour_frac + jnp.float32(0.25) * lat_frac
-    wp1 = jnp.where(has_route, _pick_masked_argmin(score1, corridor_mask, valid_b), safe_obj)
+    pick1 = _pick_masked_argmin(score1, corridor_mask, cand_valid)
     score2 = jnp.abs(progress - jnp.float32(0.40)) + jnp.float32(0.35) * detour_frac - jnp.float32(0.25) * lat_frac
-    wp2 = jnp.where(has_route, _pick_masked_argmin(score2, corridor_mask, valid_b), safe_obj)
+    pick2 = _pick_masked_argmin(score2, corridor_mask, cand_valid)
+    if safe_col_areas is not None:
+        pick1 = safe_col_areas[b_idx_1d, pick1]
+        pick2 = safe_col_areas[b_idx_1d, pick2]
+    wp1 = jnp.where(has_route, pick1, safe_obj)
+    wp2 = jnp.where(has_route, pick2, safe_obj)
 
     wp_areas = jnp.stack([wp0, wp1, wp2], axis=-1).astype(jnp.int32)
     wp_xyz = centers_b[b_idx_1d[:, None], wp_areas, :].astype(jnp.float32)
@@ -1303,6 +1372,7 @@ def _resolve_patrol_waypoints_for_lanes(
         and cfg.objective_areas.ndim == 1
         and tables.area_centers.ndim == 2
         and tables.walk_dist.ndim == 2
+        and (tables.walk_target_col is None or tables.walk_target_col.ndim == 1)
         and int(zones.shape[0]) > 0
         and int(spawns.shape[0]) > 0
         and int(cfg.objective_areas.shape[0]) == int(zones.shape[0])
@@ -1493,12 +1563,8 @@ def _resolve_nav_hop_target(
     centers = tables.area_centers.astype(jnp.float32)
     safe_goal = jnp.clip(goal_area.astype(jnp.int32), 0, area_cap - 1)
     safe_obj_goal = jnp.clip(obj_goal_area.astype(jnp.int32), 0, area_cap - 1)
-    if tables.walk_next.ndim == 3:
-        raw_next = tables.walk_next[b_idx, cur_area, safe_goal]
-        raw_obj_next = tables.walk_next[b_idx, cur_area, safe_obj_goal]
-    else:
-        raw_next = tables.walk_next[cur_area, safe_goal]
-        raw_obj_next = tables.walk_next[cur_area, safe_obj_goal]
+    raw_next = lookup_walk_next(tables, cur_area, safe_goal, b_idx=b_idx)
+    raw_obj_next = lookup_walk_next(tables, cur_area, safe_obj_goal, b_idx=b_idx)
     direct_next = jnp.where((goal_area >= 0) & (goal_area < area_cap), raw_next, jnp.int32(NO_INDEX))
     obj_next = jnp.where((obj_goal_area >= 0) & (obj_goal_area < area_cap), raw_obj_next, jnp.int32(NO_INDEX))
 
@@ -1536,16 +1602,8 @@ def _resolve_nav_hop_target(
     held_wp = agents.waypoint_area_idx.astype(jnp.int32)
     held_wp_valid = (agents.area_idx >= 0) & (cur_area != safe_obj_goal) & (held_wp >= 0) & (held_wp < area_cap)
     safe_held = jnp.clip(held_wp, 0, area_cap - 1)
-    wd_cur = (
-        tables.walk_dist[b_idx, cur_area, safe_obj_goal]
-        if tables.walk_dist.ndim == 3
-        else tables.walk_dist[cur_area, safe_obj_goal]
-    )
-    wd_held = (
-        tables.walk_dist[b_idx, safe_held, safe_obj_goal]
-        if tables.walk_dist.ndim == 3
-        else tables.walk_dist[safe_held, safe_obj_goal]
-    )
+    wd_cur = lookup_walk_dist(tables, cur_area, safe_obj_goal, b_idx=b_idx)
+    wd_held = lookup_walk_dist(tables, safe_held, safe_obj_goal, b_idx=b_idx)
     held_is_forward = jnp.isfinite(wd_held) & ((~jnp.isfinite(wd_cur)) | (wd_held <= wd_cur))
     use_held_wp = routing_via_obj & in_held_wp_phase & held_wp_valid & held_is_forward
     held_wp_xyz = centers[b_idx, safe_held, :] if centers.ndim == 3 else centers[safe_held, :]

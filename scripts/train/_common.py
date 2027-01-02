@@ -7,7 +7,10 @@ This module performs no JAX array allocation at import time and keeps JAX import
 from __future__ import annotations
 
 import argparse
+import contextlib
+import ctypes
 import dataclasses
+import gc
 import hashlib
 import json
 import math
@@ -83,6 +86,15 @@ _OPTIONAL_CORE_CONFIG_FIELDS: Final[frozenset[str]] = frozenset(
         "reinforcement_waves",
     }
 )
+
+
+def trim_process_heap() -> None:
+    """Run Python GC and return freed glibc heap arenas to the OS on Linux (no-op elsewhere)."""
+    gc.collect()
+    if sys.platform != "linux":
+        return
+    with contextlib.suppress(OSError, AttributeError):
+        ctypes.CDLL("libc.so.6").malloc_trim(0)
 
 
 def configure_jax_cache(cache_dir: Path | None) -> Path | None:
@@ -311,9 +323,12 @@ def load_map_specs_with_rules(
         return spec
 
     if len(map_paths) == 1:
-        return [_load_one(map_paths[0])]
-    with ThreadPoolExecutor(max_workers=min(8, len(map_paths)), thread_name_prefix="mapspec-load") as pool:
-        return list(pool.map(_load_one, map_paths))
+        specs = [_load_one(map_paths[0])]
+    else:
+        with ThreadPoolExecutor(max_workers=min(8, len(map_paths)), thread_name_prefix="mapspec-load") as pool:
+            specs = list(pool.map(_load_one, map_paths))
+    trim_process_heap()
+    return specs
 
 
 def _atomic_write_text(path: Path, text: str) -> Path:

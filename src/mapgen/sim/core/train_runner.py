@@ -138,6 +138,7 @@ from mapgen.sim.heartbeat import FINISHED, Heartbeat
 from mapgen.sim.map import read_sim_map
 from mapgen.sim.rl_norm import DEFAULT_OBS_MIN_STD, obs_min_std_from_meta
 from mapgen.sim.rl_trainer_core import TrainerConfig, TrainState, init_train_state
+from mapgen.workerpool import trim_heap
 
 
 def _resolve_map_specs(
@@ -152,6 +153,12 @@ def _resolve_map_specs(
     enemy_weapon_unknown_prob: float = 0.0,
 ) -> list[MapSpec]:
     """Resolve a ``SimMap``, ``MapSpec``, ``Path``, or sequence into a non-empty list of :class:`MapSpec`."""
+    is_prebuilt = isinstance(maps, MapSpec) or (
+        isinstance(maps, Sequence)
+        and not isinstance(maps, (str, bytes))
+        and bool(maps)
+        and all(isinstance(m, MapSpec) for m in maps)
+    )
     specs = _resolve_map_specs_impl(
         maps,
         num_agents=num_agents,
@@ -162,6 +169,8 @@ def _resolve_map_specs(
         read_sim_map_fn=read_sim_map,
         map_spec_from_simmap_fn=map_spec_from_simmap,
     )
+    if not is_prebuilt:
+        trim_heap()
     if aim_obs_noise_scale > 0.0 or enemy_weapon_unknown_prob > 0.0:
         return [
             spec._replace(

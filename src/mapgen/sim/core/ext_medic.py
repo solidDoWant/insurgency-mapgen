@@ -42,6 +42,7 @@ from mapgen.sim.core.state import (
     TEAM_NONE,
     SimState,
     SimStaticTables,
+    lookup_sight_table,
     valid_mask,
 )
 
@@ -324,11 +325,8 @@ def _pair_sight_to_bodies(
         area_cap = int(tables.area_centers.shape[-2])
         rev_area = jnp.clip(state.agents.area_idx.astype(jnp.int32), 0, area_cap - 1)
         body_area = jnp.clip(_nearest_area_for_pos(body_pos, tables), 0, area_cap - 1)
-        if table.ndim == 2:
-            vis = table[rev_area[:, :, None], body_area[:, None, :]].astype(jnp.bool_)
-        elif table.ndim == 3:
-            b_idx = jnp.arange(batch, dtype=jnp.int32)[:, None, None]
-            vis = table[b_idx, rev_area[:, :, None], body_area[:, None, :]].astype(jnp.bool_)
+        if table.ndim in (2, 3):
+            vis = lookup_sight_table(table, rev_area[:, :, None], body_area[:, None, :], area_cap=area_cap)
         else:
             vis = jnp.ones((batch, num_agents, num_agents), dtype=jnp.bool_)
 

@@ -868,9 +868,13 @@ def test_cold_build_cpu_walk_and_packed_sight_hints_match_dense_roundtrip_bit_ex
     meta_files = list(cache_dir.glob("*.mapspec.json"))
     assert len(meta_files) == 1
     cold_meta = json.loads(meta_files[0].read_text(encoding="utf-8"))
-    assert "$sparse_2d" in cold_meta["tables"]["fields"]["walk_next"]
-    assert "$sparse_2d" in cold_meta["tables"]["fields"]["walk_dist"]
-    assert "$packed_bool" in cold_meta["tables"]["fields"]["sight_table"]
+    assert built_cold.tables.walk_target_col is not None
+    assert (built_cold.tables.walk_next.shape, built_cold.tables.walk_dist.shape) == ((area_cap, 512), (area_cap, 512))
+    assert built_cold.tables.sight_table is not None
+    assert (built_cold.tables.sight_table.dtype, built_cold.tables.sight_table.shape) == (
+        jnp.uint8,
+        (area_cap, area_cap // 8),
+    )
 
     _, fallback_meta_path = save_map_spec_cache(
         built_cold,

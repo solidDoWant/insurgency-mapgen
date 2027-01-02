@@ -755,6 +755,7 @@ def core_config_from_train_config(
 def _tables_with_pad_target_shapes(tables: SimStaticTables, pad_target: CommonMapPadTarget) -> SimStaticTables:
     """Return a zero-allocation shape-only view of ``tables`` reflecting ``pad_target`` shapes."""
     max_caps = pad_target.caps
+    walk_cols = max_caps.areas if pad_target.walk_cols is None else int(pad_target.walk_cols)
     updates: dict[str, Any] = {
         "area_centers": jax.ShapeDtypeStruct((max_caps.areas, 3), tables.area_centers.dtype),
         "area_rects": jax.ShapeDtypeStruct((max_caps.areas, 4), tables.area_rects.dtype),
@@ -762,13 +763,17 @@ def _tables_with_pad_target_shapes(tables: SimStaticTables, pad_target: CommonMa
         "edge_src": jax.ShapeDtypeStruct((max_caps.edges,), tables.edge_src.dtype),
         "edge_dst": jax.ShapeDtypeStruct((max_caps.edges,), tables.edge_dst.dtype),
         "edge_flags": jax.ShapeDtypeStruct((max_caps.edges,), tables.edge_flags.dtype),
-        "walk_next": jax.ShapeDtypeStruct((max_caps.areas, max_caps.areas), tables.walk_next.dtype),
-        "walk_dist": jax.ShapeDtypeStruct((max_caps.areas, max_caps.areas), tables.walk_dist.dtype),
+        "walk_next": jax.ShapeDtypeStruct((max_caps.areas, walk_cols), tables.walk_next.dtype),
+        "walk_dist": jax.ShapeDtypeStruct((max_caps.areas, walk_cols), tables.walk_dist.dtype),
     }
+    if pad_target.walk_cols is not None:
+        updates["walk_target_col"] = jax.ShapeDtypeStruct((max_caps.areas,), jnp.int32)
+        updates["walk_target_areas"] = jax.ShapeDtypeStruct((walk_cols,), jnp.int32)
     for attr, target_shape in pad_target.optional_field_shapes:
         val = getattr(tables, attr)
         if val is not None:
-            updates[attr] = jax.ShapeDtypeStruct(target_shape, val.dtype)
+            leaf_dtype = jnp.uint8 if (attr == "sight_table" and pad_target.sight_table_packed) else val.dtype
+            updates[attr] = jax.ShapeDtypeStruct(target_shape, leaf_dtype)
     if pad_target.sight_bvh_shape is not None and tables.sight_bvh is not None:
         max_nodes, max_leaves, leaf_size = pad_target.sight_bvh_shape
         b = tables.sight_bvh

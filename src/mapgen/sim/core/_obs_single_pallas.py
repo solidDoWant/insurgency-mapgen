@@ -138,9 +138,12 @@ class _ObsSingleCfg:
     zone_cols: int
     has_nav: bool
     area_cap: int
-    walk_cap: int
+    walk_rows: int
+    walk_cols: int
     centers_batched: bool
     walk_batched: bool
+    has_walk_target_col: bool
+    wtc_batched: bool
     has_obj_area_idx: bool
     obj_area_idx_batched: bool
     obj_area_idx_len: int
@@ -650,6 +653,40 @@ def _triton_resolve_goal_area(
     return jax.lax.cond(_any_lane_triton(has_obj), _scan_fallback, lambda: no_idx)
 
 
+def _triton_load_direct_next(
+    walk_next_ref: Any,
+    walk_target_col_ref: Any,
+    num_areas_ref: Any,
+    *,
+    cur_area: jax.Array,
+    goal_area: jax.Array,
+    safe_cur: jax.Array,
+    safe_goal: jax.Array,
+    cur_valid: jax.Array,
+    goal_valid: jax.Array,
+    has_obj: jax.Array,
+    safe_b: jax.Array,
+    cfg: _ObsSingleCfg,
+    load_fn: Any,
+) -> jax.Array:
+    """Load next-hop area index from dense or compact ``walk_next_ref``."""
+    w_row = safe_b * jnp.int32(cfg.walk_rows) + safe_cur if cfg.walk_batched else safe_cur
+    if not cfg.has_walk_target_col:
+        return load_fn(walk_next_ref.at[w_row, safe_goal], mask=has_obj, other=jnp.int32(NO_INDEX))
+    wtc_idx = safe_b * jnp.int32(cfg.area_cap) + safe_goal if cfg.wtc_batched else safe_goal
+    col = load_fn(walk_target_col_ref.at[wtc_idx], mask=has_obj & goal_valid, other=jnp.int32(NO_INDEX))
+    col_ok = (col >= jnp.int32(0)) & (col < jnp.int32(cfg.walk_cols))
+    safe_col = jnp.clip(col, jnp.int32(0), jnp.int32(cfg.walk_cols - 1))
+    n_areas = load_fn(num_areas_ref.at[safe_b], mask=has_obj, other=jnp.int32(0))
+    same_area = cur_valid & goal_valid & (cur_area == goal_area) & (cur_area < n_areas)
+    raw_direct = load_fn(
+        walk_next_ref.at[w_row, safe_col],
+        mask=has_obj & cur_valid & col_ok,
+        other=jnp.int32(NO_INDEX),
+    )
+    return jnp.where(same_area, cur_area, jnp.where(cur_valid & col_ok, raw_direct, jnp.int32(NO_INDEX)))
+
+
 def _triton_write_obj_and_wp(
     out_ref: Any,
     refs: tuple[Any, ...],
@@ -673,7 +710,7 @@ def _triton_write_obj_and_wp(
     store_fn: Any,
 ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
     """Write 8 objective/waypoint channels and return ``(has_obj, safe_ox, safe_oy, safe_oz, z_row)``."""
-    zones_ref, centers_ref, walk_next_ref, num_areas_ref, obj_area_idx_ref = refs
+    zones_ref, centers_ref, walk_next_ref, walk_target_col_ref, num_areas_ref, obj_area_idx_ref = refs
     zero = jnp.float32(0.0)
     one = jnp.float32(1.0)
     z_vec = jnp.zeros((OBS_SINGLE_BLOCK_B,), dtype=jnp.float32)
@@ -730,13 +767,27 @@ def _triton_write_obj_and_wp(
         cfg=cfg,
         load_fn=load_fn,
     )
-    cur_valid = (cur_area >= jnp.int32(0)) & (cur_area < jnp.int32(cfg.walk_cap))
-    goal_valid = (goal_area >= jnp.int32(0)) & (goal_area < jnp.int32(cfg.walk_cap))
-    safe_cur = jnp.clip(cur_area, jnp.int32(0), jnp.int32(cfg.walk_cap - 1))
-    safe_goal = jnp.clip(goal_area, jnp.int32(0), jnp.int32(cfg.walk_cap - 1))
+    goal_limit = cfg.area_cap if cfg.has_walk_target_col else cfg.walk_cols
+    cur_valid = (cur_area >= jnp.int32(0)) & (cur_area < jnp.int32(cfg.walk_rows))
+    goal_valid = (goal_area >= jnp.int32(0)) & (goal_area < jnp.int32(goal_limit))
+    safe_cur = jnp.clip(cur_area, jnp.int32(0), jnp.int32(cfg.walk_rows - 1))
+    safe_goal = jnp.clip(goal_area, jnp.int32(0), jnp.int32(goal_limit - 1))
 
-    w_row = safe_b * jnp.int32(cfg.walk_cap) + safe_cur if cfg.walk_batched else safe_cur
-    direct_next = load_fn(walk_next_ref.at[w_row, safe_goal], mask=has_obj, other=jnp.int32(NO_INDEX))
+    direct_next = _triton_load_direct_next(
+        walk_next_ref,
+        walk_target_col_ref,
+        num_areas_ref,
+        cur_area=cur_area,
+        goal_area=goal_area,
+        safe_cur=safe_cur,
+        safe_goal=safe_goal,
+        cur_valid=cur_valid,
+        goal_valid=goal_valid,
+        has_obj=has_obj,
+        safe_b=safe_b,
+        cfg=cfg,
+        load_fn=load_fn,
+    )
     held_valid = (held_wp >= jnp.int32(0)) & (held_wp < jnp.int32(cfg.area_cap))
     raw_next = jnp.where(held_valid, held_wp, direct_next)
     next_valid = (raw_next >= jnp.int32(0)) & (raw_next < jnp.int32(cfg.area_cap))
@@ -1443,6 +1494,7 @@ def _make_obs_single_kernel(cfg: _ObsSingleCfg, *, load_fn: Any, store_fn: Any) 
         zones_ref: Any,
         centers_ref: Any,
         walk_next_ref: Any,
+        walk_target_col_ref: Any,
         num_areas_ref: Any,
         obj_area_idx_ref: Any,
         yaw_noise_ref: Any,
@@ -1669,7 +1721,7 @@ def _make_obs_single_kernel(cfg: _ObsSingleCfg, *, load_fn: Any, store_fn: Any) 
         safe_stage = jnp.clip(stage_i, jnp.int32(0), jnp.int32(max(0, cfg.num_stages - 1)))
         has_obj, safe_ox, safe_oy, safe_oz, z_row = _triton_write_obj_and_wp(
             out_ref,
-            (zones_ref, centers_ref, walk_next_ref, num_areas_ref, obj_area_idx_ref),
+            (zones_ref, centers_ref, walk_next_ref, walk_target_col_ref, num_areas_ref, obj_area_idx_ref),
             obs_px=obs_px,
             obs_py=obs_py,
             obs_pz=obs_pz,
@@ -1836,6 +1888,7 @@ def _prepare_obj_nav_buffers(
     d_zones = jnp.zeros((1, 5), dtype=jnp.float32)
     d_centers = jnp.zeros((1, 3), dtype=jnp.float32)
     d_walk = jnp.zeros((1, 1), dtype=jnp.int32)
+    d_wtc = jnp.full((1,), NO_INDEX, dtype=jnp.int32)
     d_num_areas = jnp.zeros((batch_size,), dtype=jnp.int32)
     d_oa_idx = jnp.zeros((1,), dtype=jnp.int32)
     d_obj_mask = jnp.zeros((1, 1), dtype=jnp.uint8)
@@ -1847,9 +1900,12 @@ def _prepare_obj_nav_buffers(
         "zone_cols": 5,
         "has_nav": False,
         "area_cap": 1,
-        "walk_cap": 1,
+        "walk_rows": 1,
+        "walk_cols": 1,
         "centers_batched": False,
         "walk_batched": False,
+        "has_walk_target_col": False,
+        "wtc_batched": False,
         "has_obj_area_idx": False,
         "obj_area_idx_batched": False,
         "obj_area_idx_len": 1,
@@ -1859,21 +1915,38 @@ def _prepare_obj_nav_buffers(
         "obj_area_mask_areas": 1,
     }
     if tables is None or tables.objective_zones is None or int(tables.objective_zones.shape[-2]) == 0:
-        return meta, (d_zones, d_centers, d_walk, d_num_areas, d_oa_idx, d_obj_mask, d_has_sm)
+        return meta, (d_zones, d_centers, d_walk, d_wtc, d_num_areas, d_oa_idx, d_obj_mask, d_has_sm)
 
     zones = tables.objective_zones.astype(jnp.float32)
     z_batched, n_st, z_cols = zones.ndim == 3, int(zones.shape[-2]), int(zones.shape[-1])
     zones_2d = zones.reshape(batch_size * n_st, z_cols) if z_batched else zones.reshape(n_st, z_cols)
     meta.update(has_obj_tables=True, zones_batched=z_batched, num_stages=n_st, zone_cols=z_cols)
 
-    area_cap, walk_cap = int(tables.area_centers.shape[-2]), int(tables.walk_next.shape[-1])
-    if area_cap > 0 and walk_cap > 0:
+    area_cap = int(tables.area_centers.shape[-2])
+    walk_rows = int(tables.walk_next.shape[-2])
+    walk_cols = int(tables.walk_next.shape[-1])
+    if area_cap > 0 and walk_rows > 0 and walk_cols > 0:
         c, w = tables.area_centers.astype(jnp.float32), tables.walk_next.astype(jnp.int32)
         c_b, w_b = c.ndim == 3, w.ndim == 3
         d_centers = c.reshape(batch_size * area_cap, 3) if c_b else c.reshape(area_cap, 3)
-        d_walk = w.reshape(batch_size * walk_cap, walk_cap) if w_b else w.reshape(walk_cap, walk_cap)
+        d_walk = w.reshape(batch_size * walk_rows, walk_cols) if w_b else w.reshape(walk_rows, walk_cols)
         d_num_areas = jnp.broadcast_to(tables.num_areas.astype(jnp.int32), (batch_size,))
-        meta.update(has_nav=True, area_cap=area_cap, walk_cap=walk_cap, centers_batched=c_b, walk_batched=w_b)
+        has_wtc = tables.walk_target_col is not None
+        wtc_b = False
+        if tables.walk_target_col is not None:
+            wtc = tables.walk_target_col.astype(jnp.int32)
+            wtc_b = wtc.ndim == 2
+            d_wtc = wtc.reshape(batch_size * area_cap) if wtc_b else wtc.reshape(area_cap)
+        meta.update(
+            has_nav=True,
+            area_cap=area_cap,
+            walk_rows=walk_rows,
+            walk_cols=walk_cols,
+            centers_batched=c_b,
+            walk_batched=w_b,
+            has_walk_target_col=has_wtc,
+            wtc_batched=wtc_b,
+        )
         if tables.objective_area_idx is not None and int(tables.objective_area_idx.shape[-1]) > 0:
             oa = tables.objective_area_idx.astype(jnp.int32)
             oa_b, oa_len = oa.ndim == 2, int(oa.shape[-1])
@@ -1895,7 +1968,7 @@ def _prepare_obj_nav_buffers(
             has_obj_area_mask=True, obj_area_mask_batched=m_b, obj_area_mask_stages=m_st, obj_area_mask_areas=m_ar
         )
 
-    return meta, (zones_2d, d_centers, d_walk, d_num_areas, d_oa_idx, d_obj_mask, d_has_sm)
+    return meta, (zones_2d, d_centers, d_walk, d_wtc, d_num_areas, d_oa_idx, d_obj_mask, d_has_sm)
 
 
 def _prepare_optional_l1_buffers(
@@ -1973,7 +2046,7 @@ def build_obs_agents_pallas(
         fired=fired,
         enemy_yaw_known=enemy_yaw_known,
     )
-    obj_meta, (zones_2d, centers_2d, walk_2d, num_areas_1d, oa_idx_1d, obj_mask_2d, has_sm_1d) = (
+    obj_meta, (zones_2d, centers_2d, walk_2d, wtc_1d, num_areas_1d, oa_idx_1d, obj_mask_2d, has_sm_1d) = (
         _prepare_obj_nav_buffers(tables, batch_size=batch_size, l0_only=l0_only)
     )
     has_aim_noise = aim_noise is not None
@@ -2093,6 +2166,7 @@ def build_obs_agents_pallas(
         zones_2d,
         centers_2d,
         walk_2d,
+        wtc_1d,
         num_areas_1d,
         oa_idx_1d,
         yaw_n,

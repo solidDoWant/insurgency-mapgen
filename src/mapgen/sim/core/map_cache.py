@@ -68,8 +68,9 @@ from mapgen.sim.map import (
     read_sim_map,
     source_stamp_path,
 )
+from mapgen.workerpool import trim_heap
 
-MAPSPEC_CACHE_SCHEMA_VERSION: Final[int] = 17
+MAPSPEC_CACHE_SCHEMA_VERSION: Final[int] = 19
 MAPSPEC_CACHE_ENV_VAR: Final[str] = "MAPGEN_CORE_MAPSPEC_CACHE"
 MAPSPEC_NPZ_SUFFIX: Final[str] = ".mapspec.npz"
 MAPSPEC_META_SUFFIX: Final[str] = ".mapspec.json"
@@ -153,7 +154,7 @@ def release_map_spec(
     )
     del prev_spec
     if run_gc:
-        gc.collect()
+        trim_heap()
     if should_clear:
         jax.clear_caches()
     return should_clear

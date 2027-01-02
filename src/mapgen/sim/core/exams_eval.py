@@ -128,6 +128,7 @@ from mapgen.sim.core.state import (
     SimConfig,
     SimState,
     SimStaticTables,
+    lookup_walk_next,
 )
 from mapgen.sim.core.step import (
     OBS_LAYOUT_VERSION,
@@ -242,8 +243,15 @@ def _tick_target_route_angle_hist(
     batch_size, _num_agents = agents.alive.shape
     centers = tables.area_centers.astype(jnp.float32)
     area_cap = int(centers.shape[-2])
-    walk_cap = int(tables.walk_next.shape[-1])
-    if tables.objective_zones is None or int(tables.objective_zones.shape[-2]) == 0 or area_cap == 0 or walk_cap == 0:
+    walk_rows = int(tables.walk_next.shape[-2])
+    walk_cols = int(tables.walk_next.shape[-1])
+    if (
+        tables.objective_zones is None
+        or int(tables.objective_zones.shape[-2]) == 0
+        or area_cap == 0
+        or walk_rows == 0
+        or walk_cols == 0
+    ):
         return jnp.zeros((batch_size, _ANGLE_HIST_BINS), dtype=jnp.int32)
 
     zones = tables.objective_zones
@@ -260,15 +268,13 @@ def _tick_target_route_angle_hist(
 
     b_idx = jnp.arange(batch_size, dtype=jnp.int32)[:, None]
     cur_area = agents.area_idx.astype(jnp.int32)
-    cur_valid = (cur_area >= 0) & (cur_area < walk_cap)
-    goal_valid = (goal_area[:, None] >= 0) & (goal_area[:, None] < walk_cap)
-    safe_cur = jnp.clip(cur_area, 0, walk_cap - 1)
-    safe_goal = jnp.clip(goal_area[:, None], 0, walk_cap - 1)
+    goal_limit = area_cap if tables.walk_target_col is not None else walk_cols
+    cur_valid = (cur_area >= 0) & (cur_area < walk_rows)
+    goal_valid = (goal_area[:, None] >= 0) & (goal_area[:, None] < goal_limit)
+    safe_cur = jnp.clip(cur_area, 0, walk_rows - 1)
+    safe_goal = jnp.clip(goal_area[:, None], 0, goal_limit - 1)
 
-    if tables.walk_next.ndim == 3:
-        direct_next = tables.walk_next[b_idx, safe_cur, safe_goal].astype(jnp.int32)
-    else:
-        direct_next = tables.walk_next[safe_cur, safe_goal].astype(jnp.int32)
+    direct_next = lookup_walk_next(tables, safe_cur, safe_goal, b_idx=b_idx)
 
     held_wp = agents.waypoint_area_idx.astype(jnp.int32)
     held_valid = (held_wp >= 0) & (held_wp < area_cap)

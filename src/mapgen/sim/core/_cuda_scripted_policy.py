@@ -233,11 +233,49 @@ static __device__ __forceinline__ float stance_chest_heightf(int8_t st) {
     return K_CHEST_STAND;
 }
 
+static __device__ __forceinline__ float lookup_walk_dist_dev(
+    const float* __restrict__ walk_dist,
+    const int32_t* __restrict__ walk_target_col,
+    int32_t b, int32_t src, int32_t dst, int32_t n_areas, int32_t area_cap, int32_t walk_cols,
+    int32_t batched_wd, int32_t has_wtc, int32_t batched_wtc
+) {
+    if (src < 0 || src >= area_cap || dst < 0 || dst >= area_cap) return f_pos_inf();
+    int32_t row = batched_wd ? (b * area_cap + src) : src;
+    if (has_wtc == 0) {
+        return walk_dist[row * walk_cols + dst];
+    }
+    if (src == dst && src < n_areas) return 0.0f;
+    int32_t wtc_idx = batched_wtc ? (b * area_cap + dst) : dst;
+    int32_t col = walk_target_col[wtc_idx];
+    if (col < 0 || col >= walk_cols) return f_pos_inf();
+    return walk_dist[row * walk_cols + col];
+}
+
+static __device__ __forceinline__ int32_t lookup_walk_next_dev(
+    const int32_t* __restrict__ walk_next,
+    const int32_t* __restrict__ walk_target_col,
+    int32_t b, int32_t src, int32_t dst, int32_t n_areas, int32_t area_cap, int32_t walk_cols,
+    int32_t batched_wn, int32_t has_wtc, int32_t batched_wtc
+) {
+    if (src < 0 || src >= area_cap || dst < 0 || dst >= area_cap) return K_NO_INDEX;
+    int32_t row = batched_wn ? (b * area_cap + src) : src;
+    if (has_wtc == 0) {
+        return walk_next[row * walk_cols + dst];
+    }
+    if (src == dst && src < n_areas) return src;
+    int32_t wtc_idx = batched_wtc ? (b * area_cap + dst) : dst;
+    int32_t col = walk_target_col[wtc_idx];
+    if (col < 0 || col >= walk_cols) return K_NO_INDEX;
+    return walk_next[row * walk_cols + col];
+}
+
 static __device__ __forceinline__ void eval_area_candidate(
     const float* __restrict__ area_centers,
     const float* __restrict__ walk_dist,
-    int32_t cand, int32_t b, int32_t n_areas, int32_t area_cap,
-    int32_t batched_centers, int32_t anchor_row,
+    const int32_t* __restrict__ walk_target_col,
+    int32_t cand, int32_t b, int32_t n_areas, int32_t area_cap, int32_t walk_cols,
+    int32_t batched_centers, int32_t batched_walk_dist, int32_t has_wtc, int32_t batched_wtc,
+    int32_t safe_anchor,
     float lpx, float lpy, float lpz,
     float* best_r_d2, int32_t* best_r_a, bool* has_r,
     float* best_v_d2, int32_t* best_v_a, bool* has_v
@@ -249,7 +287,10 @@ static __device__ __forceinline__ void eval_area_candidate(
     float dy = lpy - area_centers[c_row * 3 + 1];
     float dz = (lpz - area_centers[c_row * 3 + 2]) * K_Z_DISTANCE_WEIGHT;
     float d2 = dx * dx + dy * dy + dz * dz;
-    float wd = walk_dist[anchor_row * area_cap + safe_c];
+    float wd = lookup_walk_dist_dev(
+        walk_dist, walk_target_col, b, safe_anchor, safe_c, n_areas, area_cap, walk_cols,
+        batched_walk_dist, has_wtc, batched_wtc
+    );
     if (f_isfinite(wd)) {
         if (!(*has_r) || d2 < *best_r_d2) {
             *best_r_d2 = d2;
@@ -272,6 +313,7 @@ extern "C" __global__ void cuda_scripted_policy_kernel(
     const float* __restrict__ area_rects,
     const int32_t* __restrict__ walk_next,
     const float* __restrict__ walk_dist,
+    const int32_t* __restrict__ walk_target_col,
     const int32_t* __restrict__ num_areas,
     const int32_t* __restrict__ tick,
     const float* __restrict__ obj_xyz,
@@ -331,6 +373,7 @@ extern "C" __global__ void cuda_scripted_policy_kernel(
     int32_t grid_size,
     int32_t k_slots,
     int32_t area_cap,
+    int32_t walk_cols,
     int32_t num_rays,
     int32_t num_ord,
     int32_t batched_grid,
@@ -338,6 +381,8 @@ extern "C" __global__ void cuda_scripted_policy_kernel(
     int32_t batched_rects,
     int32_t batched_walk_next,
     int32_t batched_walk_dist,
+    int32_t has_walk_target_col,
+    int32_t batched_walk_target_col,
     int32_t attacking_team,
     int32_t enable_sound,
     int32_t patrol_enabled,
@@ -743,6 +788,7 @@ extern "C" __global__ void cuda_scripted_policy_kernel(
         raw_anc_y = obj_y + st_s * eff_spread;
     }
 
+    int32_t n_areas_b = num_areas[b];
     int32_t resolved_area = 0;
     if (use_engage || use_anchor_spread) {
         float lpx = use_engage ? eng_x : raw_anc_x;
@@ -750,8 +796,7 @@ extern "C" __global__ void cuda_scripted_policy_kernel(
         float lpz = use_engage ? eng_z : obj_z;
         int32_t lookup_anchor = use_engage ? safe_cur : obj_goal_a;
         int32_t safe_anchor = clamp_i32(lookup_anchor, 0, area_cap - 1);
-        int32_t anchor_row = batched_walk_dist ? (b * area_cap + safe_anchor) : safe_anchor;
-        int32_t n_areas = num_areas[b];
+        int32_t n_areas = n_areas_b;
 
         float min_x = area_meta[b * 3 + 0];
         float min_y = area_meta[b * 3 + 1];
@@ -766,13 +811,15 @@ extern "C" __global__ void cuda_scripted_policy_kernel(
         const int32_t* cell_ptr = area_grid + cell_row * k_slots;
         for (int32_t k = 0; k < k_slots; ++k) {
             eval_area_candidate(
-                area_centers, walk_dist, cell_ptr[k], b, n_areas, area_cap, batched_centers, anchor_row,
+                area_centers, walk_dist, walk_target_col, cell_ptr[k], b, n_areas, area_cap, walk_cols,
+                batched_centers, batched_walk_dist, has_walk_target_col, batched_walk_target_col, safe_anchor,
                 lpx, lpy, lpz, &best_r_d2, &best_r_a, &has_r, &best_v_d2, &best_v_a, &has_v
             );
         }
         int32_t anchor_cand = (lookup_anchor >= 0 && lookup_anchor < n_areas) ? lookup_anchor : K_NO_INDEX;
         eval_area_candidate(
-            area_centers, walk_dist, anchor_cand, b, n_areas, area_cap, batched_centers, anchor_row,
+            area_centers, walk_dist, walk_target_col, anchor_cand, b, n_areas, area_cap, walk_cols,
+            batched_centers, batched_walk_dist, has_walk_target_col, batched_walk_target_col, safe_anchor,
             lpx, lpy, lpz, &best_r_d2, &best_r_a, &has_r, &best_v_d2, &best_v_a, &has_v
         );
         resolved_area = has_r ? best_r_a : (has_v ? best_v_a : 0);
@@ -808,13 +855,18 @@ extern "C" __global__ void cuda_scripted_policy_kernel(
     // Nav hop, objective fallback, portal midpoint, and held-waypoint alternation.
     int32_t safe_goal = clamp_i32(goal_area, 0, area_cap - 1);
     int32_t safe_obj_goal = clamp_i32(obj_goal_a, 0, area_cap - 1);
-    int32_t wn_row = batched_walk_next ? (b * area_cap + safe_cur) : safe_cur;
     int32_t direct_next = (goal_area >= 0 && goal_area < area_cap)
-        ? walk_next[wn_row * area_cap + safe_goal]
+        ? lookup_walk_next_dev(
+              walk_next, walk_target_col, b, safe_cur, safe_goal, n_areas_b, area_cap, walk_cols,
+              batched_walk_next, has_walk_target_col, batched_walk_target_col
+          )
         : K_NO_INDEX;
     int32_t obj_next = K_NO_INDEX;
     if (use_anchor_spread && obj_goal_a >= 0 && obj_goal_a < area_cap) {
-        obj_next = walk_next[wn_row * area_cap + safe_obj_goal];
+        obj_next = lookup_walk_next_dev(
+            walk_next, walk_target_col, b, safe_cur, safe_obj_goal, n_areas_b, area_cap, walk_cols,
+            batched_walk_next, has_walk_target_col, batched_walk_target_col
+        );
     }
     bool has_direct_next = (direct_next >= 0 && direct_next < area_cap);
     bool has_obj_next = (obj_next >= 0 && obj_next < area_cap);
@@ -870,10 +922,14 @@ extern "C" __global__ void cuda_scripted_policy_kernel(
     if (routing_via_obj && in_held_wp_phase && raw_area >= 0 && safe_cur != safe_obj_goal) {
         int32_t held_wp = waypoint_area_idx[idx];
         if (held_wp >= 0 && held_wp < area_cap) {
-            int32_t wd_cur_row = batched_walk_dist ? (b * area_cap + safe_cur) : safe_cur;
-            int32_t wd_held_row = batched_walk_dist ? (b * area_cap + held_wp) : held_wp;
-            float wd_cur = walk_dist[wd_cur_row * area_cap + safe_obj_goal];
-            float wd_held = walk_dist[wd_held_row * area_cap + safe_obj_goal];
+            float wd_cur = lookup_walk_dist_dev(
+                walk_dist, walk_target_col, b, safe_cur, safe_obj_goal, n_areas_b, area_cap, walk_cols,
+                batched_walk_dist, has_walk_target_col, batched_walk_target_col
+            );
+            float wd_held = lookup_walk_dist_dev(
+                walk_dist, walk_target_col, b, held_wp, safe_obj_goal, n_areas_b, area_cap, walk_cols,
+                batched_walk_dist, has_walk_target_col, batched_walk_target_col
+            );
             if (f_isfinite(wd_held) && ((!f_isfinite(wd_cur)) || (wd_held <= wd_cur))) {
                 use_held_wp = true;
                 int32_t held_c_row = batched_centers ? (b * area_cap + held_wp) : held_wp;
@@ -1088,9 +1144,17 @@ def cuda_scripted_sim_action(
 
     num_rays = int(perc.ray_ring.shape[-2])
     num_ord = int(world.ordnance_pos.shape[1])
-    nav_cfg, grid_2d, meta_2d, centers_2d, rects_2d, walk_next_2d, walk_dist_2d, num_areas_1d = _flatten_nav_tables(
-        tables, batch_size=batch_size, num_agents=num_agents, num_rays=num_rays
-    )
+    (
+        nav_cfg,
+        grid_2d,
+        meta_2d,
+        centers_2d,
+        rects_2d,
+        walk_next_2d,
+        walk_dist_2d,
+        walk_target_col_1d,
+        num_areas_1d,
+    ) = _flatten_nav_tables(tables, batch_size=batch_size, num_agents=num_agents, num_rays=num_rays)
 
     obj_cap_or_counter = (state.objectives.capture_progress > jnp.float32(0.0)) | state.objectives.counterattack
     lane_flags = (
@@ -1184,6 +1248,7 @@ def cuda_scripted_sim_action(
             nav_cfg.grid_size,
             nav_cfg.k_slots,
             nav_cfg.area_cap,
+            nav_cfg.walk_cols,
             num_rays,
             num_ord,
             1 if nav_cfg.batched_grid else 0,
@@ -1191,6 +1256,8 @@ def cuda_scripted_sim_action(
             1 if nav_cfg.batched_rects else 0,
             1 if nav_cfg.batched_walk_next else 0,
             1 if nav_cfg.batched_walk_dist else 0,
+            1 if nav_cfg.has_walk_target_col else 0,
+            1 if nav_cfg.batched_walk_target_col else 0,
             int(attacking_team),
             1 if config.enable_sound_perception else 0,
             1 if defender_patrol_enabled else 0,
@@ -1224,6 +1291,7 @@ def cuda_scripted_sim_action(
         rects_2d,
         walk_next_2d,
         walk_dist_2d,
+        walk_target_col_1d,
         num_areas_1d,
         state.tick.astype(jnp.int32).reshape(batch_size),
         obj_xyz.astype(jnp.float32).reshape(batch_size, 3),

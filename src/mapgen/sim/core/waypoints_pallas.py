@@ -42,13 +42,16 @@ class _WaypointKernelCfg:
     num_stages: int
     zone_cols: int
     area_cap: int
-    walk_cap: int
+    walk_rows: int
+    walk_cols: int
     obj_area_idx_stages: int
     obj_mask_stages: int
     obj_mask_cap: int
     batched_zones: bool
     batched_centers: bool
     batched_walk_next: bool
+    has_walk_target_col: bool
+    batched_walk_target_col: bool
     batched_num_areas: bool
     has_obj_area_idx: bool
     batched_obj_area_idx: bool
@@ -59,17 +62,24 @@ class _WaypointKernelCfg:
 
 def supports_pallas_waypoints(tables: SimStaticTables | None) -> bool:
     """Return ``True`` when ``tables`` has non-empty nav and objective-zone tables."""
-    if tables is None or tables.objective_zones is None:
+    if (
+        tables is None
+        or tables.objective_zones is None
+        or tables.objective_zones.ndim not in (2, 3)
+        or int(tables.objective_zones.shape[-2]) == 0
+        or tables.area_centers.ndim not in (2, 3)
+        or int(tables.area_centers.shape[-2]) == 0
+        or tables.walk_next.ndim not in (2, 3)
+    ):
         return False
-    if tables.objective_zones.ndim not in (2, 3) or int(tables.objective_zones.shape[-2]) == 0:
+    walk_rows = int(tables.walk_next.shape[-2])
+    walk_cols = int(tables.walk_next.shape[-1])
+    if walk_rows <= 0 or walk_cols <= 0:
         return False
-    if tables.area_centers.ndim not in (2, 3) or int(tables.area_centers.shape[-2]) == 0:
-        return False
-    return (
-        tables.walk_next.ndim in (2, 3)
-        and int(tables.walk_next.shape[-1]) > 0
-        and int(tables.walk_next.shape[-2]) == int(tables.walk_next.shape[-1])
-    )
+    if tables.walk_target_col is None:
+        return walk_rows == walk_cols
+    area_cap = int(tables.area_centers.shape[-2])
+    return tables.walk_target_col.ndim in (1, 2) and int(tables.walk_target_col.shape[-1]) == area_cap
 
 
 def resolve_waypoints_use_pallas(
@@ -331,6 +341,48 @@ def _triton_apply_stuck_recovery(
     )
 
 
+def _triton_load_fresh_wp(
+    walk_next_ref: Any,
+    walk_target_col_ref: Any,
+    *,
+    cur_area: jax.Array,
+    goal_area: jax.Array,
+    n_areas: jax.Array,
+    b_idx: jax.Array,
+    live: jax.Array,
+    cfg: _WaypointKernelCfg,
+    load_fn: Any,
+) -> jax.Array:
+    """Load fresh next-hop waypoint index from dense or compact ``walk_next_ref``."""
+    i32_zero = jnp.int32(0)
+    goal_limit = cfg.area_cap if cfg.has_walk_target_col else cfg.walk_cols
+    safe_cur = jnp.clip(cur_area, i32_zero, jnp.int32(cfg.walk_rows - 1))
+    safe_goal = jnp.clip(goal_area, i32_zero, jnp.int32(goal_limit - 1))
+    wn_row = b_idx * jnp.int32(cfg.walk_rows) + safe_cur if cfg.batched_walk_next else safe_cur
+    fresh_load = (
+        live
+        & (cur_area >= i32_zero)
+        & (cur_area < jnp.int32(cfg.walk_rows))
+        & (goal_area >= i32_zero)
+        & (goal_area < jnp.int32(goal_limit))
+    )
+    if cfg.has_walk_target_col:
+        wtc_idx = b_idx * jnp.int32(cfg.area_cap) + safe_goal if cfg.batched_walk_target_col else safe_goal
+        col = load_fn(walk_target_col_ref.at[wtc_idx], mask=fresh_load, other=jnp.int32(NO_INDEX))
+        col_ok = fresh_load & (col >= i32_zero) & (col < jnp.int32(cfg.walk_cols))
+        safe_col = jnp.clip(col, i32_zero, jnp.int32(cfg.walk_cols - 1))
+        same_area = fresh_load & (cur_area == goal_area) & (cur_area < n_areas)
+        raw_fresh = load_fn(walk_next_ref.at[wn_row, safe_col], mask=col_ok, other=jnp.int32(NO_INDEX))
+        fresh_raw = jnp.where(same_area, cur_area, jnp.where(col_ok, raw_fresh, jnp.int32(NO_INDEX)))
+    else:
+        fresh_raw = load_fn(walk_next_ref.at[wn_row, safe_goal], mask=fresh_load, other=jnp.int32(NO_INDEX))
+    return jnp.where(
+        fresh_load & (fresh_raw >= i32_zero) & (fresh_raw < jnp.int32(cfg.area_cap)),
+        fresh_raw,
+        jnp.int32(NO_INDEX),
+    )
+
+
 def _make_advance_waypoint_kernel(cfg: _WaypointKernelCfg, *, load_fn: Any, store_fn: Any) -> Any:
     """Create the fused Pallas-Triton kernel for ``advance_waypoint_state``."""
 
@@ -348,6 +400,7 @@ def _make_advance_waypoint_kernel(cfg: _WaypointKernelCfg, *, load_fn: Any, stor
         zones_ref: Any,
         centers_ref: Any,
         walk_next_ref: Any,
+        walk_target_col_ref: Any,
         num_areas_ref: Any,
         obj_area_idx_ref: Any,
         obj_mask_ref: Any,
@@ -425,21 +478,16 @@ def _make_advance_waypoint_kernel(cfg: _WaypointKernelCfg, *, load_fn: Any, stor
             load_fn=load_fn,
         )
 
-        safe_cur = jnp.clip(cur_area, i32_zero, jnp.int32(cfg.walk_cap - 1))
-        safe_goal = jnp.clip(goal_area, i32_zero, jnp.int32(cfg.walk_cap - 1))
-        wn_row = b_idx * jnp.int32(cfg.walk_cap) + safe_cur if cfg.batched_walk_next else safe_cur
-        fresh_load = (
-            live
-            & (cur_area >= i32_zero)
-            & (cur_area < jnp.int32(cfg.walk_cap))
-            & (goal_area >= i32_zero)
-            & (goal_area < jnp.int32(cfg.walk_cap))
-        )
-        fresh_raw = load_fn(walk_next_ref.at[wn_row, safe_goal], mask=fresh_load, other=jnp.int32(NO_INDEX))
-        fresh_wp = jnp.where(
-            fresh_load & (fresh_raw >= i32_zero) & (fresh_raw < jnp.int32(cfg.area_cap)),
-            fresh_raw,
-            jnp.int32(NO_INDEX),
+        fresh_wp = _triton_load_fresh_wp(
+            walk_next_ref,
+            walk_target_col_ref,
+            cur_area=cur_area,
+            goal_area=goal_area,
+            n_areas=n_areas,
+            b_idx=b_idx,
+            live=live,
+            cfg=cfg,
+            load_fn=load_fn,
         )
 
         prev_wp = jnp.where(reset, jnp.int32(NO_INDEX), raw_prev_wp)
@@ -491,7 +539,7 @@ def _prepare_waypoint_tables(
     batch_size: int,
     num_agents: int,
     has_prev_pos: bool,
-) -> tuple[_WaypointKernelCfg, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
+) -> tuple[_WaypointKernelCfg, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
     """Normalize static nav/objective tables and construct ``_WaypointKernelCfg``."""
     assert tables.objective_zones is not None
     zones = tables.objective_zones.astype(jnp.float32)
@@ -507,8 +555,17 @@ def _prepare_waypoint_tables(
 
     walk_next = tables.walk_next.astype(jnp.int32)
     batched_walk_next = walk_next.ndim == 3
-    walk_cap = int(walk_next.shape[-1])
-    walk_next_2d = walk_next.reshape(batch_size * walk_cap, walk_cap) if batched_walk_next else walk_next
+    walk_rows = int(walk_next.shape[-2])
+    walk_cols = int(walk_next.shape[-1])
+    walk_next_2d = walk_next.reshape(batch_size * walk_rows, walk_cols) if batched_walk_next else walk_next
+    has_walk_target_col = tables.walk_target_col is not None
+    batched_walk_target_col = False
+    if tables.walk_target_col is not None:
+        wtc = tables.walk_target_col.astype(jnp.int32)
+        batched_walk_target_col = wtc.ndim == 2
+        walk_target_col_1d = wtc.reshape(batch_size * area_cap) if batched_walk_target_col else wtc.reshape(area_cap)
+    else:
+        walk_target_col_1d = jnp.full((1,), NO_INDEX, dtype=jnp.int32)
 
     num_areas_arr = jnp.asarray(tables.num_areas, dtype=jnp.int32)
     batched_num_areas = num_areas_arr.ndim == 1
@@ -546,13 +603,16 @@ def _prepare_waypoint_tables(
         num_stages=num_stages,
         zone_cols=zone_cols,
         area_cap=area_cap,
-        walk_cap=walk_cap,
+        walk_rows=walk_rows,
+        walk_cols=walk_cols,
         obj_area_idx_stages=obj_area_idx_stages,
         obj_mask_stages=obj_mask_stages,
         obj_mask_cap=obj_mask_cap,
         batched_zones=batched_zones,
         batched_centers=batched_centers,
         batched_walk_next=batched_walk_next,
+        has_walk_target_col=has_walk_target_col,
+        batched_walk_target_col=batched_walk_target_col,
         batched_num_areas=batched_num_areas,
         has_obj_area_idx=has_obj_area_idx,
         batched_obj_area_idx=batched_obj_area_idx,
@@ -560,7 +620,17 @@ def _prepare_waypoint_tables(
         batched_obj_mask=batched_obj_mask,
         has_prev_pos=has_prev_pos,
     )
-    return cfg, zones_2d, centers_2d, walk_next_2d, num_areas_1d, obj_area_idx_1d, obj_mask_2d, stage_has_mask_1d
+    return (
+        cfg,
+        zones_2d,
+        centers_2d,
+        walk_next_2d,
+        walk_target_col_1d,
+        num_areas_1d,
+        obj_area_idx_1d,
+        obj_mask_2d,
+        stage_has_mask_1d,
+    )
 
 
 def advance_waypoint_state_pallas(
@@ -587,10 +657,18 @@ def advance_waypoint_state_pallas(
             jnp.zeros((batch_size, num_agents), dtype=jnp.int32),
         )
 
-    cfg, zones_2d, centers_2d, walk_next_2d, num_areas_1d, obj_area_idx_1d, obj_mask_2d, stage_has_mask_1d = (
-        _prepare_waypoint_tables(
-            tables, batch_size=batch_size, num_agents=num_agents, has_prev_pos=prev_pos is not None
-        )
+    (
+        cfg,
+        zones_2d,
+        centers_2d,
+        walk_next_2d,
+        walk_target_col_1d,
+        num_areas_1d,
+        obj_area_idx_1d,
+        obj_mask_2d,
+        stage_has_mask_1d,
+    ) = _prepare_waypoint_tables(
+        tables, batch_size=batch_size, num_agents=num_agents, has_prev_pos=prev_pos is not None
     )
     prev_pos_2d = (
         prev_pos.astype(jnp.float32).reshape(total_agents, 3)
@@ -637,6 +715,7 @@ def advance_waypoint_state_pallas(
         zones_2d,
         centers_2d,
         walk_next_2d,
+        walk_target_col_1d,
         num_areas_1d,
         obj_area_idx_1d,
         obj_mask_2d,

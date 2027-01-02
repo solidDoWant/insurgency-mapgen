@@ -185,8 +185,8 @@ def test_obs_cuda_ffi_launcher_args_and_2d_grid(monkeypatch: pytest.MonkeyPatch)
     assert captured["kernel_name"] == CUDA_OBS_AGENTS_KERNEL_NAME
     assert captured["grid"] == (2, 8, 1)
     assert captured["block"] == (CUDA_OBS_BLOCK_B, 1, 1)
-    assert captured["num_inputs"] == 69
-    assert len(captured["i32_args"]) == 34
+    assert captured["num_inputs"] == 70
+    assert len(captured["i32_args"]) == 37
     assert len(captured["f32_args"]) == 1
     assert captured["num_inputs"] + 1 <= 128
     assert captured["num_inputs"] + 1 + len(captured["i32_args"]) + len(captured["f32_args"]) <= 192
