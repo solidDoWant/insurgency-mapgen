@@ -123,6 +123,7 @@ _STRAIGHT_LINE_FREE_STEPS: Final[int] = 32
 _STRAIGHT_LINE_FREE_MAX_DIST_U: Final[float] = 512.0
 _STRAIGHT_LINE_FREE_MAX_Z_DIFF_U: Final[float] = 96.0
 MIN_ORDER_ROUTE_COVERAGE: Final[float] = 0.95
+MAX_COMPACT_ROUTED_TARGETS: Final[int] = 512
 
 
 class L1Directive(NamedTuple):
@@ -467,64 +468,112 @@ def _bot_order_to_l1_directive(order: BotOrder, agents: Any) -> L1Directive:
     )
 
 
-def _routed_target_mask_ba(
+class _CompactRoutedTargets(NamedTuple):
+    """Compact routed target pool of width ``K = min(area_cap, MAX_COMPACT_ROUTED_TARGETS)``."""
+
+    target_idx: jax.Array  # int32[K] or int32[B, K] (NO_INDEX padded)
+    target_xy: jax.Array  # float32[K, 2] or float32[B, K, 2]
+    cand_valid: jax.Array  # bool[B, A, K] routed & reachable from each agent's cur_area
+    has_any: jax.Array  # bool[B, A]
+
+
+def _compact_routed_targets_ba(
     cur_area: jax.Array,
     tables: SimStaticTables,
-) -> tuple[jax.Array, jax.Array, jax.Array]:
-    """Return ``(routed_pool[B, A, area_cap], is_routed[B, A, area_cap], has_any_routed[B, A])``.
+) -> _CompactRoutedTargets:
+    """Extract a compact ``K <= MAX_COMPACT_ROUTED_TARGETS`` routed target pool without ``[B, A, N_areas]`` tensors.
 
-    ``is_routed`` marks every valid nav area with a finite ``walk_dist`` and valid ``walk_next``
-    from each agent's ``cur_area``. ``routed_pool`` prefers multi-hop shortest-path columns
-    (``walk_next != dst``) when present so sampled destinations remain routed even after the
-    agent steps into neighboring areas, falling back to ``is_routed`` on tiny graphs.
+    Probes one reference row per map (``O(N_areas)`` 1D lookup) to identify the sparse routed
+    target columns, compacts them with ``jnp.nonzero(..., size=K)``, and gathers ``walk_dist`` /
+    ``walk_next`` only on ``[B, A, K]`` (``K <= 512``) instead of ``[B, A, N_areas]``.
     """
     batch_size, num_agents = cur_area.shape
-    area_cap = int(tables.area_centers.shape[-2])
+    centers = tables.area_centers.astype(jnp.float32)
+    area_cap = int(centers.shape[-2])
     walk_cap = min(int(tables.walk_dist.shape[-1]), int(tables.walk_next.shape[-1]))
-    if area_cap == 0 or walk_cap == 0:
-        empty = jnp.zeros((batch_size, num_agents, area_cap), dtype=jnp.bool_)
-        return empty, empty, jnp.zeros((batch_size, num_agents), dtype=jnp.bool_)
+    eff_cap = min(area_cap, walk_cap)
+    k_cap = min(eff_cap, MAX_COMPACT_ROUTED_TARGETS)
+    if k_cap == 0:
+        return _CompactRoutedTargets(
+            target_idx=jnp.zeros((0,), dtype=jnp.int32),
+            target_xy=jnp.zeros((0, 2), dtype=jnp.float32),
+            cand_valid=jnp.zeros((batch_size, num_agents, 0), dtype=jnp.bool_),
+            has_any=jnp.zeros((batch_size, num_agents), dtype=jnp.bool_),
+        )
 
-    b_idx = jnp.arange(batch_size, dtype=jnp.int32)[:, None]
     num_areas = jnp.maximum(tables.num_areas.astype(jnp.int32), jnp.int32(0))
     num_areas_ba = num_areas if num_areas.ndim == 0 else num_areas[:, None]
     num_areas_ban = num_areas if num_areas.ndim == 0 else num_areas[:, None, None]
-
     cur_i = cur_area.astype(jnp.int32)
-    cur_valid = (cur_i >= 0) & (cur_i < num_areas_ba) & (cur_i < walk_cap)
-    safe_cur = jnp.clip(cur_i, 0, walk_cap - 1)
-    if tables.walk_dist.ndim == 3:
-        row_dist = tables.walk_dist[b_idx, safe_cur].astype(jnp.float32)
-    else:
-        row_dist = tables.walk_dist[safe_cur].astype(jnp.float32)
-    if tables.walk_next.ndim == 3:
-        row_next = tables.walk_next[b_idx, safe_cur].astype(jnp.int32)
-    else:
-        row_next = tables.walk_next[safe_cur].astype(jnp.int32)
+    cur_valid = (cur_i >= 0) & (cur_i < num_areas_ba) & (cur_i < eff_cap)
+    safe_cur = jnp.clip(cur_i, 0, eff_cap - 1)
+    area_ids = jnp.arange(eff_cap, dtype=jnp.int32)
 
-    if walk_cap > area_cap:
-        row_dist = row_dist[..., :area_cap]
-        row_next = row_next[..., :area_cap]
-    elif walk_cap < area_cap:
-        pad = area_cap - walk_cap
-        row_dist = jnp.pad(row_dist, ((0, 0), (0, 0), (0, pad)), constant_values=jnp.float32(jnp.inf))
-        row_next = jnp.pad(row_next, ((0, 0), (0, 0), (0, pad)), constant_values=jnp.int32(NO_INDEX))
+    if tables.walk_dist.ndim == 2:
+        ref_area = safe_cur.reshape(-1)[jnp.argmax(cur_valid.reshape(-1))]
+        ref_dist = tables.walk_dist[ref_area, :eff_cap].astype(jnp.float32)
+        ref_next = tables.walk_next[ref_area, :eff_cap].astype(jnp.int32)
+        num_areas_0 = num_areas if num_areas.ndim == 0 else num_areas[0]
+        ref_routed = (
+            (area_ids < num_areas_0)
+            & (ref_next >= 0)
+            & (ref_next < num_areas_0)
+            & jnp.isfinite(ref_dist)
+            & (ref_dist < jnp.float32(_NAV_DIST_FINITE_LIMIT))
+        )
+        ref_multi = ref_routed & (ref_next != area_ids)
+        use_multi = (jnp.sum(ref_routed) > jnp.int32(k_cap)) & jnp.any(ref_multi)
+        routed_mask = jnp.where(use_multi, ref_multi, ref_routed)
+        col_mask = jnp.where(jnp.any(cur_valid) & jnp.any(routed_mask), routed_mask, area_ids < num_areas_0)
+        target_idx = jnp.nonzero(col_mask, size=k_cap, fill_value=NO_INDEX)[0].astype(jnp.int32)
+        slot_valid = ((target_idx >= 0) & (target_idx < num_areas_0) & (target_idx < eff_cap))[None, None, :]
+        safe_tgt = jnp.clip(target_idx, 0, eff_cap - 1)
+        cand_dist = tables.walk_dist[safe_cur[:, :, None], safe_tgt[None, None, :]].astype(jnp.float32)
+        cand_next = tables.walk_next[safe_cur[:, :, None], safe_tgt[None, None, :]].astype(jnp.int32)
+        target_xy = centers[:, safe_tgt, :2] if centers.ndim == 3 else centers[safe_tgt, :2]
+    else:
+        b_vec = jnp.arange(batch_size, dtype=jnp.int32)
+        ref_area_b = safe_cur[b_vec, jnp.argmax(cur_valid, axis=-1)]
+        ref_dist = tables.walk_dist[b_vec, ref_area_b, :eff_cap].astype(jnp.float32)
+        ref_next = tables.walk_next[b_vec, ref_area_b, :eff_cap].astype(jnp.int32)
+        num_areas_b1 = num_areas if num_areas.ndim == 0 else num_areas[:, None]
+        ref_routed = (
+            (area_ids[None, :] < num_areas_b1)
+            & (ref_next >= 0)
+            & (ref_next < num_areas_b1)
+            & jnp.isfinite(ref_dist)
+            & (ref_dist < jnp.float32(_NAV_DIST_FINITE_LIMIT))
+        )
+        ref_multi = ref_routed & (ref_next != area_ids[None, :])
+        use_multi = (jnp.sum(ref_routed, axis=-1, keepdims=True) > jnp.int32(k_cap)) & jnp.any(
+            ref_multi, axis=-1, keepdims=True
+        )
+        routed_mask = jnp.where(use_multi, ref_multi, ref_routed)
+        has_valid_b = jnp.any(cur_valid, axis=-1, keepdims=True) & jnp.any(routed_mask, axis=-1, keepdims=True)
+        col_mask = jnp.where(has_valid_b, routed_mask, area_ids[None, :] < num_areas_b1)
+        target_idx = jax.vmap(lambda m: jnp.nonzero(m, size=k_cap, fill_value=NO_INDEX)[0].astype(jnp.int32))(col_mask)
+        slot_valid = ((target_idx >= 0) & (target_idx < num_areas_b1) & (target_idx < eff_cap))[:, None, :]
+        safe_tgt = jnp.clip(target_idx, 0, eff_cap - 1)
+        cand_dist = tables.walk_dist[b_vec[:, None, None], safe_cur[:, :, None], safe_tgt[:, None, :]].astype(
+            jnp.float32
+        )
+        cand_next = tables.walk_next[b_vec[:, None, None], safe_cur[:, :, None], safe_tgt[:, None, :]].astype(jnp.int32)
+        target_xy = centers[b_vec[:, None], safe_tgt, :2] if centers.ndim == 3 else centers[safe_tgt, :2]
 
-    area_ids = jnp.arange(area_cap, dtype=jnp.int32)[None, None, :]
-    valid_area = area_ids < num_areas_ban
-    is_routed = (
-        valid_area
-        & cur_valid[..., None]
-        & (row_next >= 0)
-        & (row_next < num_areas_ban)
-        & jnp.isfinite(row_dist)
-        & (row_dist < jnp.float32(_NAV_DIST_FINITE_LIMIT))
+    cand_valid = (
+        cur_valid[:, :, None]
+        & slot_valid
+        & (cand_next >= 0)
+        & (cand_next < num_areas_ban)
+        & jnp.isfinite(cand_dist)
+        & (cand_dist < jnp.float32(_NAV_DIST_FINITE_LIMIT))
     )
-    is_multi_hop = is_routed & (row_next != area_ids)
-    has_multi = jnp.any(is_multi_hop, axis=-1)
-    routed_pool = jnp.where(has_multi[..., None], is_multi_hop, is_routed)
-    has_any_routed = jnp.any(routed_pool, axis=-1)
-    return routed_pool, is_routed, has_any_routed
+    return _CompactRoutedTargets(
+        target_idx=target_idx,
+        target_xy=target_xy.astype(jnp.float32),
+        cand_valid=cand_valid,
+        has_any=jnp.any(cand_valid, axis=-1),
+    )
 
 
 def _snap_uncovered_xy_to_routed(
@@ -533,24 +582,21 @@ def _snap_uncovered_xy_to_routed(
     cur_area: jax.Array,
     *,
     tables: SimStaticTables,
-    routed_pool: jax.Array,
-    has_any_routed: jax.Array,
+    compact: _CompactRoutedTargets,
 ) -> jax.Array:
     """Keep ``raw_xy`` when already covered (routed, same area, or SDF-free); else snap to nearest routed area."""
-    centers = tables.area_centers.astype(jnp.float32)
-    area_cap = int(centers.shape[-2])
-    if area_cap == 0:
+    if int(compact.cand_valid.shape[-1]) == 0:
         return raw_xy
     batch_size = int(raw_xy.shape[0])
     b_idx = jnp.arange(batch_size, dtype=jnp.int32)[:, None]
     raw_area = _resolve_target_area_xy(raw_xy, tables)
     _, raw_covered, _, _, _ = _classify_route_distance_bm(pos_xy, cur_area, raw_xy, raw_area, tables)
-    centers_xy = centers[..., :2] if centers.ndim == 3 else centers[None, :, :2]
-    diff = centers_xy[:, None, :, :] - raw_xy[:, :, None, :]
+    tgt_xy = compact.target_xy[:, None, :, :] if compact.target_xy.ndim == 3 else compact.target_xy[None, None, :, :]
+    diff = tgt_xy - raw_xy[:, :, None, :]
     d2 = diff[..., 0] * diff[..., 0] + diff[..., 1] * diff[..., 1]
-    nearest_routed = jnp.argmin(jnp.where(routed_pool, d2, jnp.float32(jnp.inf)), axis=-1).astype(jnp.int32)
-    snapped_xy = centers[b_idx, nearest_routed, :2] if centers.ndim == 3 else centers[nearest_routed, :2]
-    return jnp.where((raw_covered | (~has_any_routed))[..., None], raw_xy, snapped_xy).astype(jnp.float32)
+    nearest_k = jnp.argmin(jnp.where(compact.cand_valid, d2, jnp.float32(jnp.inf)), axis=-1).astype(jnp.int32)
+    snapped_xy = compact.target_xy[b_idx, nearest_k] if compact.target_xy.ndim == 3 else compact.target_xy[nearest_k]
+    return jnp.where((raw_covered | (~compact.has_any))[..., None], raw_xy, snapped_xy).astype(jnp.float32)
 
 
 def _resolve_synth_objective_xy(
@@ -558,8 +604,7 @@ def _resolve_synth_objective_xy(
     tables: SimStaticTables,
     nav_xy: jax.Array,
     *,
-    routed_pool: jax.Array,
-    has_any_routed: jax.Array,
+    compact: _CompactRoutedTargets,
     local_radius_u: float,
 ) -> jax.Array:
     """Return ``obj_xy[B, A, 2]`` anchored to the routed objective area (or nearest routed area if clamped)."""
@@ -606,8 +651,7 @@ def _resolve_synth_objective_xy(
         pos_xy,
         state.agents.area_idx.astype(jnp.int32),
         tables=tables,
-        routed_pool=routed_pool,
-        has_any_routed=has_any_routed,
+        compact=compact,
     )
 
 
@@ -617,6 +661,7 @@ def _resolve_synth_objective_and_nav_xy(
     tables: SimStaticTables,
     *,
     local_radius_u: float = 0.0,
+    compact: _CompactRoutedTargets | None = None,
 ) -> tuple[jax.Array, jax.Array]:
     """Return ``(obj_xy[B, A, 2], nav_xy[B, A, 2])`` for synthetic L1 tactical directive sampling."""
     batch_size, num_agents = state.agents.alive.shape
@@ -630,34 +675,37 @@ def _resolve_synth_objective_and_nav_xy(
     b_idx = jnp.arange(batch_size, dtype=jnp.int32)[:, None]
 
     cur_area = state.agents.area_idx.astype(jnp.int32)
-    routed_pool, is_routed, has_any_routed = _routed_target_mask_ba(cur_area, tables)
+    pool = _compact_routed_targets_ba(cur_area, tables) if compact is None else compact
+    k_cap = int(pool.cand_valid.shape[-1])
     if area_cap > 0:
-        u_routed = jax.random.uniform(k_routed, (batch_size, num_agents, area_cap), dtype=jnp.float32)
-        routed_idx = jnp.argmax(jnp.where(routed_pool, u_routed, jnp.float32(-1.0)), axis=-1).astype(jnp.int32)
-        chosen_area_idx = jnp.where(has_any_routed, routed_idx, rand_area_idx)
-        nav_xy = centers[b_idx, chosen_area_idx, :2] if centers.ndim == 3 else centers[chosen_area_idx, :2]
+        fallback_xy = centers[b_idx, rand_area_idx, :2] if centers.ndim == 3 else centers[rand_area_idx, :2]
+        if k_cap > 0:
+            u_routed = jax.random.uniform(k_routed, (batch_size, num_agents, k_cap), dtype=jnp.float32)
+            routed_k = jnp.argmax(jnp.where(pool.cand_valid, u_routed, jnp.float32(-1.0)), axis=-1).astype(jnp.int32)
+            routed_xy = pool.target_xy[b_idx, routed_k] if pool.target_xy.ndim == 3 else pool.target_xy[routed_k]
+            nav_xy = jnp.where(pool.has_any[..., None], routed_xy, fallback_xy)
+        else:
+            nav_xy = fallback_xy
     else:
         nav_xy = state.agents.pos[..., :2].astype(jnp.float32)
 
-    if local_radius_u > 0.0 and area_cap > 0:
+    if local_radius_u > 0.0 and k_cap > 0:
         pos_xy = state.agents.pos[..., :2].astype(jnp.float32)
-        centers_xy = centers[..., :2] if centers.ndim == 3 else centers[None, :, :2]
-        diff = centers_xy[:, None, :, :] - pos_xy[:, :, None, :]
+        tgt_xy = pool.target_xy[:, None, :, :] if pool.target_xy.ndim == 3 else pool.target_xy[None, None, :, :]
+        diff = tgt_xy - pos_xy[:, :, None, :]
         dist = jnp.hypot(diff[..., 0], diff[..., 1])
-        area_ids = jnp.arange(area_cap, dtype=jnp.int32)[None, None, :]
-        valid_area = area_ids < (num_areas if num_areas.ndim == 0 else num_areas[:, None, None])
         min_local = min(100.0, 0.25 * float(local_radius_u))
-        base_local_pool = jnp.where(has_any_routed[..., None], is_routed, valid_area)
+        slot_ok = (
+            (pool.target_idx >= 0)[:, None, :] if pool.target_idx.ndim == 2 else (pool.target_idx >= 0)[None, None, :]
+        )
+        base_local_pool = jnp.where(pool.has_any[..., None], pool.cand_valid, slot_ok)
         in_band = base_local_pool & (dist >= jnp.float32(min_local)) & (dist <= jnp.float32(local_radius_u))
-        u_local = jax.random.uniform(k_local, (batch_size, num_agents, area_cap), dtype=jnp.float32)
-        band_scores = jnp.where(in_band, u_local, jnp.float32(-1.0))
-        local_idx = jnp.argmax(band_scores, axis=-1).astype(jnp.int32)
-        local_nav_xy = centers[b_idx, local_idx, :2] if centers.ndim == 3 else centers[local_idx, :2]
+        u_local = jax.random.uniform(k_local, (batch_size, num_agents, k_cap), dtype=jnp.float32)
+        local_k = jnp.argmax(jnp.where(in_band, u_local, jnp.float32(-1.0)), axis=-1).astype(jnp.int32)
+        local_nav_xy = pool.target_xy[b_idx, local_k] if pool.target_xy.ndim == 3 else pool.target_xy[local_k]
         nav_xy = jnp.where(jnp.any(in_band, axis=-1)[..., None], local_nav_xy, nav_xy)
 
-    obj_xy = _resolve_synth_objective_xy(
-        state, tables, nav_xy, routed_pool=routed_pool, has_any_routed=has_any_routed, local_radius_u=local_radius_u
-    )
+    obj_xy = _resolve_synth_objective_xy(state, tables, nav_xy, compact=pool, local_radius_u=local_radius_u)
     return obj_xy, nav_xy
 
 
@@ -694,7 +742,11 @@ def sample_synthetic_l1_directives(
     no_dir = u_mode < jnp.float32(_SYNTH_NO_DIRECTIVE_PROB)
     is_tactical = (~no_dir) & (u_mode < jnp.float32(_SYNTH_NO_DIRECTIVE_PROB + _SYNTH_TACTICAL_DIRECTIVE_PROB))
     has_directive = ~no_dir
-    obj_xy, nav_xy = _resolve_synth_objective_and_nav_xy(k_area, state, tables, local_radius_u=local_radius_u)
+    cur_area = agents.area_idx.astype(jnp.int32)
+    compact = _compact_routed_targets_ba(cur_area, tables)
+    obj_xy, nav_xy = _resolve_synth_objective_and_nav_xy(
+        k_area, state, tables, local_radius_u=local_radius_u, compact=compact
+    )
 
     # Tactical sub-modes: 40% active objective, 35% nav waypoint, 25% hold current position & watch angle.
     u_tac = jax.random.uniform(k_tac, shape, dtype=jnp.float32)
@@ -720,11 +772,7 @@ def sample_synthetic_l1_directives(
     rand_raw_xy = pos_xy + jax.random.uniform(
         k_rand_off, (batch_size, num_agents, 2), dtype=jnp.float32, minval=-rand_span, maxval=rand_span
     )
-    cur_area = agents.area_idx.astype(jnp.int32)
-    routed_pool, _, has_any_routed = _routed_target_mask_ba(cur_area, tables)
-    rand_target_xy = _snap_uncovered_xy_to_routed(
-        rand_raw_xy, pos_xy, cur_area, tables=tables, routed_pool=routed_pool, has_any_routed=has_any_routed
-    )
+    rand_target_xy = _snap_uncovered_xy_to_routed(rand_raw_xy, pos_xy, cur_area, tables=tables, compact=compact)
     rand_watch_yaw = jax.random.uniform(k_rand_yaw, shape, dtype=jnp.float32, minval=-180.0, maxval=180.0)
     rand_urgency = jax.random.uniform(k_rand_urg, shape, dtype=jnp.float32, minval=0.0, maxval=1.0)
     rand_util_prob = min(1.0, 0.30 * float(utility_order_prob_scale))

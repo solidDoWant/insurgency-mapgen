@@ -20,9 +20,11 @@ from mapgen.sim.core.hierarchy_directives import (
     GOAL_LEAVE,
     GOAL_MOVE,
     GOAL_TAKE,
+    MAX_COMPACT_ROUTED_TARGETS,
     MIN_ORDER_ROUTE_COVERAGE,
     BotOrder,
     L1Directive,
+    _compact_routed_targets_ba,
     _directive_obedience_shaping,
     _l2_order_progress_reward,
     _order_route_progress,
@@ -590,6 +592,33 @@ def test_route_coverage_guard_raises_below_threshold() -> None:
     sampled = sample_synthetic_l1_directives(jax.random.PRNGKey(1), state, tables)
     ok_stats = validate_order_route_coverage(pos_xy, area_idx, sampled, tables, context="unit_test_ok")
     assert ok_stats["route_coverage"] >= MIN_ORDER_ROUTE_COVERAGE
+
+
+def test_compact_routed_targets_caps_width_without_area_cap_blowup() -> None:
+    """Compact routed target pool stays <= MAX_COMPACT_ROUTED_TARGETS (512) even when area_cap > 512."""
+    sim_map = _make_large_walled_grid_sim_map(grid_n=25, step_u=96.0)
+    assert len(sim_map.areas) == 625  # area_cap = 1024 > MAX_COMPACT_ROUTED_TARGETS (512)
+    spec = map_spec_from_simmap(sim_map, num_agents=4, num_rays=0, weapon_stats_doc=None)
+    assert int(spec.tables.area_centers.shape[0]) == 1024
+
+    cur_area = jnp.zeros((3, 4), dtype=jnp.int32)
+    compact = _compact_routed_targets_ba(cur_area, spec.tables)
+    assert int(compact.cand_valid.shape[-1]) == MAX_COMPACT_ROUTED_TARGETS
+    assert compact.cand_valid.shape == (3, 4, MAX_COMPACT_ROUTED_TARGETS)
+    assert compact.target_xy.shape == (MAX_COMPACT_ROUTED_TARGETS, 2)
+    assert bool(jnp.all(compact.has_any))
+
+    # Also verify batched 3D tables path stays compact at <= MAX_COMPACT_ROUTED_TARGETS.
+    batched_tables = spec.tables._replace(
+        area_centers=jnp.broadcast_to(spec.tables.area_centers[None, ...], (3, 1024, 3)),
+        walk_dist=jnp.broadcast_to(spec.tables.walk_dist[None, ...], (3, 1024, 1024)),
+        walk_next=jnp.broadcast_to(spec.tables.walk_next[None, ...], (3, 1024, 1024)),
+        num_areas=jnp.full((3,), spec.valid_area_count, dtype=jnp.int32),
+    )
+    compact_3d = _compact_routed_targets_ba(cur_area, batched_tables)
+    assert compact_3d.cand_valid.shape == (3, 4, MAX_COMPACT_ROUTED_TARGETS)
+    assert compact_3d.target_xy.shape == (3, MAX_COMPACT_ROUTED_TARGETS, 2)
+    assert bool(jnp.all(compact_3d.has_any))
 
 
 def test_l0_curriculum_session_runs_route_coverage_guard() -> None:
