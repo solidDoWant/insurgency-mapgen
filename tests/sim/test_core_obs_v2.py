@@ -24,7 +24,7 @@ from mapgen.sim.core.ballistics import (
     default_ballistics_tables,
     step_ballistics,
 )
-from mapgen.sim.core.exams_l0 import _empty_reload_and_dry_fire_shaping
+from mapgen.sim.core.exams_l0 import _DRY_FIRE_PENALTY, _EMPTY_GUN_IDLE_COST, _empty_reload_and_dry_fire_shaping
 from mapgen.sim.core.explosives import DEFAULT_THROW_BUSY_SECONDS
 from mapgen.sim.core.movement import CRAWL_LOWER_SECONDS
 from mapgen.sim.core.state import (
@@ -581,9 +581,21 @@ def test_knife_obs_encoding_enemy_props_layout_decoder_and_empty_gun_gating() ->
     act_v4 = decode_flat_action_for_layout(raw_v4, 1, 2, action_layout_version=ACTION_LAYOUT_VERSION)
     assert int(act_v4.combat.switch_slot[0, 0]) == WEAPON_SLOT_KNIFE
 
-    # 4. Empty-gun idle and dry-fire penalties do NOT trigger while holding the knife.
+    # 4. Dry-fire penalty does NOT trigger while holding the knife, while empty-gun idle
+    # still charges when the stowed primary is empty with spare ammo (and is 0 when loaded).
     fire_act = jnp.zeros((1, FLAT_ACTION_DIM), dtype=jnp.float32).at[0, 9].set(1.0)
     pen_gun = float(_empty_reload_and_dry_fire_shaping(st, st, fire_act, controlled_agent=0)[0])
-    pen_knife = float(_empty_reload_and_dry_fire_shaping(st, st, fire_act, controlled_agent=2)[0])
-    assert pen_gun < 0.0
-    assert pen_knife == 0.0
+    pen_knife_empty = float(_empty_reload_and_dry_fire_shaping(st, st, fire_act, controlled_agent=2)[0])
+    np.testing.assert_allclose(pen_gun, float(_DRY_FIRE_PENALTY + _EMPTY_GUN_IDLE_COST), atol=1e-6)
+    np.testing.assert_allclose(pen_knife_empty, float(_EMPTY_GUN_IDLE_COST), atol=1e-6)
+    st_loaded_pri = st._replace(
+        agents=st.agents._replace(
+            weapon=st.agents.weapon._replace(
+                ammo_in_clip=st.agents.weapon.ammo_in_clip.at[0, 2].set(jnp.int16(30)),
+            )
+        )
+    )
+    pen_knife_loaded = float(
+        _empty_reload_and_dry_fire_shaping(st_loaded_pri, st_loaded_pri, fire_act, controlled_agent=2)[0]
+    )
+    assert pen_knife_loaded == 0.0

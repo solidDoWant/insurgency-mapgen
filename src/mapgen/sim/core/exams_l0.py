@@ -243,6 +243,9 @@ def _empty_reload_and_dry_fire_shaping(
         next_w.ammo_reserve[:, controlled_agent] > jnp.int16(0)
     )
     has_other_loaded = next_w.other_slot_clip[:, controlled_agent] > jnp.int16(0)
+    has_other_spare = (jnp.max(next_w.other_slot_spare_mags[:, controlled_agent, :], axis=-1) > jnp.int16(0)) | (
+        next_w.other_slot_reserve[:, controlled_agent] > jnp.int16(0)
+    )
     not_knife_prev = prev_w.slot[:, controlled_agent] != jnp.int8(WEAPON_SLOT_KNIFE)
     not_knife_next = next_w.slot[:, controlled_agent] != jnp.int8(WEAPON_SLOT_KNIFE)
     dry_fire = (
@@ -304,7 +307,7 @@ def _empty_reload_and_dry_fire_shaping(
         )
         loaded_reload_pen = jnp.where(tactical_reload_start, jnp.float32(_TACTICAL_RELOAD_START_COST), jnp.float32(0.0))
     not_switching = same_slot & (next_w.draw_timer[:, controlled_agent] <= jnp.float32(0.0))
-    empty_gun_idle = (
+    gun_empty_idle = (
         alive
         & not_knife_next
         & (prev_clip <= jnp.int16(0))
@@ -313,6 +316,18 @@ def _empty_reload_and_dry_fire_shaping(
         & not_switching
         & (has_next_spare | has_other_loaded)
     )
+    # Invariant (ballistics.py): when slot == WEAPON_SLOT_KNIFE, ammo_in_clip / ammo_reserve /
+    # spare_mags hold the stowed primary firearm's state and other_slot_* holds the secondary.
+    # Charge empty_gun_idle by the state of the guns (primary empty, not reloading, with spare
+    # ammo or another usable gun) so holding/switching to the knife does not dodge the cost.
+    knife_empty_idle = (
+        alive
+        & (~not_knife_next)
+        & (next_clip <= jnp.int16(0))
+        & (next_reload == jnp.int8(RELOAD_NONE))
+        & (has_next_spare | has_other_loaded | has_other_spare)
+    )
+    empty_gun_idle = gun_empty_idle | knife_empty_idle
     if ordered_utility_kind is not None:
         deploy_req = act_f[:, 12] > jnp.float32(0.0)
         ord_k = jnp.asarray(ordered_utility_kind, dtype=jnp.int8)
