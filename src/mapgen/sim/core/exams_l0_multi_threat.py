@@ -45,6 +45,7 @@ from mapgen.sim.core.exams_eval import (
 from mapgen.sim.core.exams_l0_spawn import (
     _broadcast_area_tables,
     _clamp_xy_to_rect,
+    _extract_walk_target_areas,
     _look_angles_toward,
     _place_combat_enemies,
     _refresh_combat_perception,
@@ -481,6 +482,8 @@ def _reset_multi_threat_scenarios(
     keep_mask = is_ctrl_team | is_enemy
 
     centers, rects, walk_dist, area_valid, sight_b = _broadcast_area_tables(tables, batch_size)
+    area_z = centers[: int(area_valid.shape[0]), :, 2]
+    walk_target_areas = _extract_walk_target_areas(tables)
     lo, hi = _DEFAULT_MULTI_THREAT_RANGE
     ctrl_area, enemy_area = _select_engagement_areas(
         k_areas,
@@ -492,6 +495,8 @@ def _reset_multi_threat_scenarios(
         hi=hi,
         occluded_prob=_DEFAULT_MULTI_THREAT_OCCLUDED_PROB,
         long_range_prob=_DEFAULT_MULTI_THREAT_LONG_RANGE_PROB,
+        walk_target_areas=walk_target_areas,
+        area_z=area_z,
     )
     b_idx = jnp.arange(batch_size, dtype=jnp.int32)
     ctrl_center = centers[b_idx, ctrl_area, :]
@@ -526,6 +531,8 @@ def _reset_multi_threat_scenarios(
         long_range_prob=_DEFAULT_MULTI_THREAT_LONG_RANGE_PROB,
         scatter_enemies=True,
         force_occluded_mask=None,
+        walk_target_areas=walk_target_areas,
+        area_z=area_z,
     )
 
     new_pos = jnp.where(

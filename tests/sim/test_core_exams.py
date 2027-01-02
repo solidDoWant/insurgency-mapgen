@@ -1488,6 +1488,59 @@ def test_l0_combat_low_ammo_prob_and_long_range_diversity(distant_map_4: MapSpec
     assert np.all(np.asarray(jax.device_get(state_tiny.agents.alive[:, 0])))
 
 
+def test_l0_combat_elevated_ledge_tier_and_flat_fallback(distant_map_4: MapSpec) -> None:
+    """elevated_prob selects |dz| >= 32u visible pairs when present and falls back cleanly on flat maps."""
+    base = distant_map_4
+
+    with pytest.raises(ValueError, match="elevated_prob"):
+        make_l0_combat_env_from_map_spec(base, elevated_prob=-0.1)
+    with pytest.raises(ValueError, match="elevated_prob"):
+        make_l0_combat_env_from_map_spec(base, elevated_prob=1.2)
+
+    area_cap = int(base.tables.area_centers.shape[0])
+    # Areas 0 & 1 at z=0 (flat), area 2 at z=+48u (elevated ledge >= 32u), all mutually visible in range.
+    centers = base.tables.area_centers.at[0, 2].set(0.0).at[1, 2].set(0.0).at[2, 2].set(48.0)
+    walk_dist = jnp.full((area_cap, area_cap), jnp.inf, dtype=jnp.float32)
+    walk_dist = walk_dist.at[jnp.arange(area_cap), jnp.arange(area_cap)].set(0.0)
+    for i, j in ((0, 1), (0, 2), (1, 2)):
+        walk_dist = walk_dist.at[i, j].set(400.0).at[j, i].set(400.0)
+    sight_table = jnp.zeros((area_cap, area_cap), dtype=jnp.bool_).at[:3, :3].set(True)
+    ledge_spec = base._replace(
+        tables=base.tables._replace(area_centers=centers, walk_dist=walk_dist, sight_table=sight_table),
+        valid_area_count=3,
+    )
+
+    for scatter in (False, True):
+        _, reset_elev, _ = make_l0_combat_env_from_map_spec(
+            ledge_spec,
+            batch_size=16,
+            off_axis_prob=0.0,
+            occluded_prob=0.0,
+            long_range_prob=0.0,
+            elevated_prob=1.0,
+            scatter_enemies=scatter,
+        )
+        state_elev, _ = jax.jit(reset_elev)(jax.random.PRNGKey(704 + int(scatter)), ledge_spec.tables)
+        ctrl_z = np.asarray(jax.device_get(state_elev.agents.pos[:, 0, 2]))
+        enemy_z = np.asarray(jax.device_get(state_elev.agents.pos[:, 2, 2]))
+        assert np.all(np.abs(ctrl_z - enemy_z) >= 32.0 - 1e-3)
+
+    # Flat map (all z=0) falls back cleanly to standard visible pairs even with elevated_prob=1.0.
+    flat_centers = centers.at[:, 2].set(0.0)
+    flat_spec = ledge_spec._replace(tables=ledge_spec.tables._replace(area_centers=flat_centers))
+    _, reset_flat, _ = make_l0_combat_env_from_map_spec(
+        flat_spec,
+        batch_size=16,
+        off_axis_prob=0.0,
+        occluded_prob=0.0,
+        long_range_prob=0.0,
+        elevated_prob=1.0,
+    )
+    state_flat, _ = jax.jit(reset_flat)(jax.random.PRNGKey(706), flat_spec.tables)
+    assert np.all(np.asarray(jax.device_get(state_flat.agents.alive[:, 0])))
+    assert np.all(np.asarray(jax.device_get(state_flat.agents.alive[:, 2])))
+
+
 def test_core_exam_metrics_aim_error_and_empty_mag_reload_diagnostics(distant_map_4: MapSpec) -> None:
     """CoreExamMetrics serializes/aggregates aim error and empty-mag reload diagnostics cleanly."""
     m1 = CoreExamMetrics(

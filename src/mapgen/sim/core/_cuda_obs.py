@@ -69,7 +69,18 @@ from mapgen.sim.core._obs_single_pallas import (
     _prepare_obj_nav_buffers,
     _prepare_optional_l1_buffers,
 )
-from mapgen.sim.core.ballistics import PRONE_FLOOR_BLOCK_PITCH_DEG
+from mapgen.sim.core.ballistics import (
+    _BODY_HEIGHT_CROUCH,
+    _BODY_HEIGHT_PRONE,
+    _BODY_HEIGHT_STAND,
+    _CHEST_AIM_FRAC_CROUCH,
+    _CHEST_AIM_FRAC_PRONE,
+    _CHEST_AIM_FRAC_STAND,
+    _DEFAULT_EYE_CROUCH,
+    _DEFAULT_EYE_PRONE,
+    _DEFAULT_EYE_STAND,
+    PRONE_FLOOR_BLOCK_PITCH_DEG,
+)
 from mapgen.sim.core.explosives import (
     C4_DETONATE_MAX_RANGE,
     COOK_FUSE_START_SECONDS,
@@ -95,6 +106,7 @@ from mapgen.sim.core.movement import CRAWL_LOWER_SECONDS, MAX_VIEW_PITCH
 from mapgen.sim.core.objectives import DEFAULT_INITIAL_CACHE_HEALTH, DEFAULT_ZONE_RADIUS
 from mapgen.sim.core.state import (
     NO_INDEX,
+    STANCE_CROUCH,
     STANCE_PRONE,
     TEAM_INSURGENT,
     TEAM_NONE,
@@ -121,6 +133,9 @@ def _build_obs_constants_header() -> str:
     c4_range_sq = float(C4_DETONATE_MAX_RANGE * C4_DETONATE_MAX_RANGE)
     shot_sup_max = float(_GUNSHOT_MAX_DIST * _GUNSHOT_SUPPRESSED_SCALE)
     frag_limit = float(max(DEFAULT_GRENADE_CARRY_LIMITS[ORD_FRAG], 1))
+    chest_stand = float(_BODY_HEIGHT_STAND * _CHEST_AIM_FRAC_STAND)
+    chest_crouch = float(_BODY_HEIGHT_CROUCH * _CHEST_AIM_FRAC_CROUCH)
+    chest_prone = float(_BODY_HEIGHT_PRONE * _CHEST_AIM_FRAC_PRONE)
     carry_limits = ", ".join(_f32_lit(float(max(DEFAULT_GRENADE_CARRY_LIMITS[k], 1))) for k in range(NUM_ORD_KINDS))
     lines = [
         "typedef signed char int8_t;",
@@ -133,6 +148,7 @@ def _build_obs_constants_header() -> str:
         "typedef unsigned long long uint64_t;",
         "",
         f"static constexpr int32_t K_NO_INDEX = {int(NO_INDEX)};",
+        f"static constexpr int32_t K_STANCE_CROUCH = {int(STANCE_CROUCH)};",
         f"static constexpr int32_t K_STANCE_PRONE = {int(STANCE_PRONE)};",
         f"static constexpr int32_t K_TEAM_NONE = {int(TEAM_NONE)};",
         f"static constexpr int32_t K_TEAM_SECURITY = {int(TEAM_SECURITY)};",
@@ -198,6 +214,12 @@ def _build_obs_constants_header() -> str:
         f"static constexpr float K_Z_DISTANCE_WEIGHT = {_f32_lit(float(_Z_DISTANCE_WEIGHT))};",
         f"static constexpr float K_DEG2RAD = {_f32_lit(math.pi / 180.0)};",
         f"static constexpr float K_RAD2DEG = {_f32_lit(180.0 / math.pi)};",
+        f"static constexpr float K_DEFAULT_EYE_STAND = {_f32_lit(float(_DEFAULT_EYE_STAND))};",
+        f"static constexpr float K_DEFAULT_EYE_CROUCH = {_f32_lit(float(_DEFAULT_EYE_CROUCH))};",
+        f"static constexpr float K_DEFAULT_EYE_PRONE = {_f32_lit(float(_DEFAULT_EYE_PRONE))};",
+        f"static constexpr float K_CHEST_HEIGHT_STAND = {_f32_lit(chest_stand)};",
+        f"static constexpr float K_CHEST_HEIGHT_CROUCH = {_f32_lit(chest_crouch)};",
+        f"static constexpr float K_CHEST_HEIGHT_PRONE = {_f32_lit(chest_prone)};",
         f"static constexpr float K_FRAG_CARRY_LIMIT = {_f32_lit(frag_limit)};",
         f"static constexpr float K_ORD_CARRY_LIMITS[{int(NUM_ORD_KINDS)}] = {{{carry_limits}}};",
         "",
@@ -311,7 +333,7 @@ static __device__ __forceinline__ bool agent_in_zone_check(
 }
 
 extern "C" __global__ void cuda_obs_agents_kernel(
-    // Input buffers (69)
+    // Input buffers (71)
     const float* __restrict__ pos,
     const float* __restrict__ vel,
     const float* __restrict__ yaw,
@@ -382,6 +404,7 @@ extern "C" __global__ void cuda_obs_agents_kernel(
     const int32_t* __restrict__ counter_ticks,
     const uint8_t* __restrict__ obj_mask,
     const uint8_t* __restrict__ has_stage_mask,
+    const float* __restrict__ eye_height,
     // Output buffer (1)
     float* __restrict__ out,
     // i32_args (34)
@@ -697,6 +720,12 @@ extern "C" __global__ void cuda_obs_agents_kernel(
     // -------------------------------------------------------------------------
     // Section 3: Top-8 visible enemy slots (8 * 14 = 112 floats)
     // -------------------------------------------------------------------------
+    float raw_eye_h = eye_height[obs_flat];
+    float stance_eye_h = (obs_stance_i == K_STANCE_PRONE)
+        ? K_DEFAULT_EYE_PRONE
+        : ((obs_stance_i == K_STANCE_CROUCH) ? K_DEFAULT_EYE_CROUCH : K_DEFAULT_EYE_STAND);
+    float obs_eye_z = obs_pz + ((raw_eye_h > 0.0f) ? raw_eye_h : stance_eye_h);
+
     int32_t first_rocket_idx = has_launchers ? rocket_idx[0] : -1;
     int32_t prop_max_idx = (total_prop_rows > 1) ? (total_prop_rows - 1) : 0;
 
@@ -711,9 +740,13 @@ extern "C" __global__ void cuda_obs_agents_kernel(
             continue;
         }
         int32_t j_flat = base_b + tgt_j;
+        int32_t tgt_stance_i = static_cast<int32_t>(stance[j_flat]);
+        float tgt_chest_h = (tgt_stance_i == K_STANCE_PRONE)
+            ? K_CHEST_HEIGHT_PRONE
+            : ((tgt_stance_i == K_STANCE_CROUCH) ? K_CHEST_HEIGHT_CROUCH : K_CHEST_HEIGHT_STAND);
         float dx = pos[j_flat * 3 + 0] - obs_px;
         float dy = pos[j_flat * 3 + 1] - obs_py;
-        float dz = pos[j_flat * 3 + 2] - obs_pz;
+        float dz = (pos[j_flat * 3 + 2] + tgt_chest_h) - obs_eye_z;
         float dfwd, dright, dup, dist, dist_xy;
         ego_dir_and_dist(dx, dy, dz, fwd_x, fwd_y, right_x, right_y, &dfwd, &dright, &dup, &dist, &dist_xy);
 
@@ -722,7 +755,7 @@ extern "C" __global__ void cuda_obs_agents_kernel(
         float yaw_err_norm = wrap_yawf(raw_yaw_err) / 180.0f;
         float raw_pitch_err = atan2f(dz, fmaxf(dist_xy, 1e-4f)) * K_RAD2DEG - obs_pitch + pitch_noise;
         float pitch_err_norm = clampf(raw_pitch_err / 90.0f, -1.0f, 1.0f);
-        float stance_norm = static_cast<float>(stance[j_flat]) / 2.0f;
+        float stance_norm = static_cast<float>(tgt_stance_i) / 2.0f;
 
         float facing = 0.0f;
         int32_t af_j = static_cast<int32_t>(agent_flags[j_flat]);
@@ -1333,6 +1366,7 @@ def build_obs_agents_cuda(
         state.objectives.counter_ticks.astype(jnp.int32).reshape(batch_size),
         obj_mask_2d,
         has_sm_1d,
+        agents.motor.eye_height.astype(jnp.float32).reshape(total_agents),
     )
 
 

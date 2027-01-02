@@ -295,6 +295,7 @@ def rounds(spec: MapSpec) -> SimState:
         on_ground=jnp.broadcast_to(~own, a.on_ground.shape).at[1:, 0].set(True),
         on_ladder=a.on_ladder.at[0, 0].set(True),
         motor=a.motor._replace(
+            eye_height=jnp.zeros_like(a.motor.eye_height),
             lean=jnp.full_like(a.motor.lean, 0.5),
             crouch_frac=jnp.full_like(a.motor.crouch_frac, 0.7),
             stance_timer=a.motor.stance_timer.at[0, 0].set(0.4),
@@ -583,7 +584,7 @@ def test_teammates_change_only_their_own_inputs(spec: MapSpec, model: CoreModel,
         replace(o, allies=(ahead(100.0),), body=replace(o.body, blind=DEFAULT_FLASH_FULL_TICKS * TICK)),
     ]
     near, alone, blind = np.asarray(input_vectors(rows, TEAM_SECURITY, spec, model))
-    assert set(np.flatnonzero(near != alone)) <= set(TEAM_PLACES)
+    assert set(np.flatnonzero(~np.isclose(near, alone, rtol=0.0, atol=1e-6))) <= set(TEAM_PLACES)
     count = _places("vis_allies_count")
     assert [float(v[count][0]) for v in (near, alone, blind)] == pytest.approx([math.tanh(1 / 4), 0.0, 0.0])
     assert near[_places("teammates")][:2] == pytest.approx([1.0, 1.0], abs=1e-4)
@@ -681,7 +682,7 @@ def test_a_held_melee_weapon_has_its_own_slot(spec: MapSpec, model: CoreModel, s
     knife_out = replace(me, gun=None, guns=(first, second), melee="held")
     vectors = np.asarray(input_vectors([gun_out, replace(gun_out, melee=None), knife_out], TEAM_SECURITY, spec, model))
     at = [f.name for f in core_inputs(RAYS) for _ in range(f.width)].index("active_slot")
-    assert vectors[0].tolist() == vectors[1].tolist()
+    np.testing.assert_allclose(vectors[0], vectors[1], rtol=0.0, atol=1e-6)
     assert vectors[0][at] == 0.0
     assert vectors[2][at] == 1.0
     # The weapon and its rounds stay those of the first gun, as in core.
@@ -820,13 +821,22 @@ def _without(o: Observation, name: str) -> Observation:
 
 def _changes_too(name: str) -> set[int]:
     """The other inputs that change when a request leaves out the value of `name`."""
+    enemy_places = _places("enemies")
+    # Eye-to-chest enemy pitch couples observer/enemy stance to enemy dir_fwd/right/up, dist_norm, and pitch_err_norm.
+    enemy_pitch_geom = [
+        enemy_places[slot + offset]
+        for slot in range(0, len(enemy_places), ENEMY_SLOT_DIM)
+        for offset in (1, 2, 3, 4, 6)
+    ]
     others = {
         # A deaf puppet hears again.
         "deaf": HEARD_PLACES,
         # Without the flag of the counterattack, the clock of the round counts.
         "counterattack": _places("counterattack_time_rem"),
-        # Only a prone player of core crawls.
-        "stance": _places("crawl_blocks_reload"),
+        # Only a prone player of core crawls, and observer stance sets eye height for enemy pitch geometry.
+        "stance": _places("crawl_blocks_reload") + enemy_pitch_geom,
+        # Enemy stance sets target chest height for eye-to-chest enemy pitch geometry.
+        "enemies": enemy_pitch_geom,
         # Without a mounted flashlight or laser, siderail_on is also off.
         "has_light": _places("siderail_on"),
         "has_laser": _places("siderail_on"),
@@ -895,8 +905,10 @@ def test_what_a_request_leaves_out_is_named_and_gets_its_stand_in(
         changed = set(np.flatnonzero((vectors != full).any(axis=0)).tolist())
         expected = {p for part in gone for p in _places(part)} if name in OF_THE_GUNS else set(own)
         expected |= _changes_too(name)
-        # Some stances of teammates/enemies are 0 already.
-        assert changed <= expected if name in ("enemies", "teammates", *OF_THE_GUNS) else changed == expected, name
+        # Some stances of teammates/enemies are 0 already, and empty enemy slots stay zero when own stance changes.
+        assert (
+            (changed <= expected) if name in ("enemies", "teammates", "stance", *OF_THE_GUNS) else (changed == expected)
+        ), name
     from_body = {n for n in names if n not in named} | shares
     assert unreported([replace(o, body=None) for o in seen]) == from_body
     # Of a deaf puppet with an unknown share, the model hears nothing.

@@ -12,6 +12,7 @@ import numpy as np
 
 from mapgen.sim.core._cuda_ballistics import _prepare_sight_table_buf
 from mapgen.sim.core.adapters_shaping import _objective_nav_progress_per_agent
+from mapgen.sim.core.exams_l0_multi_threat import _reset_multi_threat_scenarios
 from mapgen.sim.core.exams_l0_spawn import (
     _broadcast_area_tables,
     _extract_walk_target_areas,
@@ -475,18 +476,48 @@ def test_bitpacked_sight_table_parity_and_8x_memory_reduction() -> None:
     mode_3d, cap_3d, row_bytes_3d, _, buf_3d, _ = _prepare_sight_table_buf(batched_packed)
     assert (mode_3d, cap_3d, row_bytes_3d, int(buf_3d.size)) == (6, 512, 64, 2 * 512 * 64)
 
-    # L0 combat spawn selection parity between packed and dense sight_table
-    _c, _r, wd_p, av_p, sb_p = _broadcast_area_tables(spec.tables, batch_size=2)
-    _c2, _r2, wd_d, av_d, sb_d = _broadcast_area_tables(dense_tables, batch_size=2)
+    # L0 combat spawn selection parity between packed and dense sight_table (including elevated_prob > 0)
+    c_p, _r, wd_p, av_p, sb_p = _broadcast_area_tables(spec.tables, batch_size=2)
+    _c_d, _r2, wd_d, av_d, sb_d = _broadcast_area_tables(dense_tables, batch_size=2)
     wta = _extract_walk_target_areas(spec.tables)
+    az_elev = c_p[:1, :, 2].at[0, 0].set(48.0).at[0, 1].set(48.0)
     ctrl_p, enemy_p = _select_engagement_areas(
-        key, wd_p, av_p, sb_p, batch_size=2, lo=128.0, hi=2000.0, walk_target_areas=wta
+        key,
+        wd_p,
+        av_p,
+        sb_p,
+        batch_size=2,
+        lo=128.0,
+        hi=2000.0,
+        elevated_prob=0.25,
+        walk_target_areas=wta,
+        area_z=az_elev,
     )
     ctrl_d, enemy_d = _select_engagement_areas(
-        key, wd_d, av_d, sb_d, batch_size=2, lo=128.0, hi=2000.0, walk_target_areas=wta
+        key,
+        wd_d,
+        av_d,
+        sb_d,
+        batch_size=2,
+        lo=128.0,
+        hi=2000.0,
+        elevated_prob=0.25,
+        walk_target_areas=wta,
+        area_z=az_elev,
     )
     np.testing.assert_array_equal(np.asarray(ctrl_p), np.asarray(ctrl_d))
     np.testing.assert_array_equal(np.asarray(enemy_p), np.asarray(enemy_d))
+
+    # Multi-threat scenario reset also works cleanly with compact walk tables + packed sight_table
+    mt_state = _reset_multi_threat_scenarios(
+        key,
+        spec.tables,
+        spec.config,
+        spec.rules,
+        batch_size=2,
+        controlled_agent=0,
+    )
+    assert np.all(np.isfinite(np.asarray(mt_state.agents.pos)))
 
 
 def test_trim_process_heap_smoke() -> None:
