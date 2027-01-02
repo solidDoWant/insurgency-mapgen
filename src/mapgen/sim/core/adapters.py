@@ -118,6 +118,7 @@ from mapgen.sim.core.adapters_obs import (
     _build_pickup_order_obs,  # noqa: F401
     _build_team_commander_obs,  # noqa: F401
     _build_team_gear_obs,  # noqa: F401
+    _build_team_pickup_order_obs,  # noqa: F401
     _build_teammate_obs,  # noqa: F401
     _commander_global_summary,  # noqa: F401
     _extract_commander_obs,  # noqa: F401

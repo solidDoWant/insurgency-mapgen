@@ -87,13 +87,14 @@ class L0CurriculumPass:
     enable_objectives: bool = True
     enable_explosives: bool = True
 
-    def to_dict(self, *, pass_num: int) -> dict[str, Any]:
+    def to_dict(self, *, pass_num: int, control_full_team: bool = False) -> dict[str, Any]:
         """Serialize this curriculum pass for ``--dry-run`` plans and summary JSON."""
         return {
             "pass": int(pass_num),
             "name": self.name,
             "num_allies": int(self.num_allies),
             "num_enemies": int(self.num_enemies),
+            "control_full_team": bool(control_full_team and self.num_allies > 0),
             "randomize_team_sizes": bool(self.randomize_team_sizes),
             "scatter_enemies": bool(self.scatter_enemies),
             "randomize_initial_state": bool(self.randomize_initial_state),
@@ -334,7 +335,8 @@ def _curriculum_session_key(
     *,
     stage_num_agents: int,
     chunk_len: int | None,
-) -> tuple[int, int, bool, bool, bool, bool, int | None]:
+    control_full_team: bool = False,
+) -> tuple[int, int, bool, bool, bool, bool, int | None, bool]:
     """Return the static XLA compile-cache key for an L0 curriculum stage."""
     return (
         int(stage_num_agents),
@@ -344,6 +346,7 @@ def _curriculum_session_key(
         bool(stage.enable_objectives),
         bool(stage.enable_explosives),
         chunk_len,
+        bool(control_full_team),
     )
 
 
@@ -558,6 +561,17 @@ def build_parser() -> argparse.ArgumentParser:
         default=False,
         help="Throw ordered utility immediately on deploy_ordered_utility without 30-tick hold-to-cook (default: False).",
     )
+    parser.add_argument(
+        "--control-full-team",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help=(
+            "Control all active attacker allies with copies of the learning L0 policy on multi-ally "
+            "curriculum passes (num_allies > 0, Passes 2-5) and flat mode, keeping Pass 1 (1v1 sight_in) "
+            "single-agent. Note: total controlled policy lanes = batch_size * (train_num_agents // 2) "
+            "on full-team passes; pass --batch-size explicitly to bound total agent-lanes (default: False)."
+        ),
+    )
     return parser
 
 
@@ -585,7 +599,10 @@ def build_plan(args: argparse.Namespace) -> dict[str, Any]:
         if use_curriculum
         else []
     )
-    curriculum_plan = [stage.to_dict(pass_num=idx + 1) for idx, stage in enumerate(curriculum_stages)]
+    curriculum_plan = [
+        stage.to_dict(pass_num=idx + 1, control_full_team=bool(args.control_full_team))
+        for idx, stage in enumerate(curriculum_stages)
+    ]
     pass_horizons = (
         [stage.horizon for stage in curriculum_stages] if use_curriculum else [resolved_horizon] * int(args.passes)
     )
@@ -643,6 +660,7 @@ def build_plan(args: argparse.Namespace) -> dict[str, Any]:
             "l0_directive_utility_order_prob_scale": float(args.l0_directive_utility_order_prob_scale),
             "l0_directive_local_radius_u": float(args.directive_local_radius_u),
             "l0_immediate_ordered_utility": bool(args.l0_immediate_ordered_utility),
+            "control_full_team": bool(args.control_full_team),
             "neuron_revival_every": int(args.neuron_revival_every),
             "neuron_revival_threshold": float(args.neuron_revival_threshold),
             "staged_bptt_chunks": args.staged_bptt_chunks,
@@ -778,6 +796,7 @@ def _build_l0_curriculum_session(
             dynamic_stage_params=True,
             immediate_ordered_utility=cfg.l0_immediate_ordered_utility,
             penalize_all_loaded_reloads=cfg.penalize_all_loaded_reloads,
+            control_full_team=cfg.control_full_team,
         )
         if cfg.include_l1_directive:
             es_i, rfn_i, sfn_i = wrap_level0_env_with_synthetic_directives(
@@ -785,6 +804,7 @@ def _build_l0_curriculum_session(
                 rfn_i,
                 sfn_i,
                 controlled_agent=cfg.controlled_agent,
+                control_full_team=cfg.control_full_team,
                 auto_reset=True,
                 directive_renew_ticks=cfg.directive_renew_ticks,
                 directive_reward_scale=cfg.directive_reward_scale,
@@ -1285,7 +1305,7 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
     best_step = 0
     pass_records: list[dict[str, Any]] = []
     replay_exports: list[tuple[str, ReplayExportHandle]] = []
-    curriculum_sessions: dict[tuple[int, int, bool, bool, bool, bool, int | None], _L0CurriculumSession] = {}
+    curriculum_sessions: dict[tuple[int, int, bool, bool, bool, bool, int | None, bool], _L0CurriculumSession] = {}
     carried_state: _L0InMemoryState | None = None
     curriculum_base_step: int | None = None
     curriculum_total_steps = int(args.passes) * int(args.iterations_per_pass)
@@ -1306,6 +1326,7 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
                 pass_fit_specs, stage_num_agents = _configure_map_specs_for_stage(
                     fit_specs, stage, resolved_train_num_agents
                 )
+                pass_control_full_team = bool(args.control_full_team) and stage.num_allies > 0
                 cfg = build_core_train_config(
                     iterations=args.iterations_per_pass,
                     batch_size=args.batch_size,
@@ -1331,6 +1352,7 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
                     pickup_order_prob=args.pickup_order_prob,
                     checkpoint_every=args.checkpoint_every,
                     resume_from=resume_from,
+                    control_full_team=pass_control_full_team,
                     randomize_round_clock=False,
                     map_rotate_every=args.map_rotate_every,
                     map_cache_dir=map_cache_dir,
@@ -1362,6 +1384,7 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
                     stage,
                     stage_num_agents=stage_num_agents,
                     chunk_len=pass_chunk_len,
+                    control_full_team=pass_control_full_team,
                 )
                 curriculum_session = curriculum_sessions.get(session_key)
                 if curriculum_session is None:
@@ -1413,6 +1436,7 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
                     pickup_order_prob=args.pickup_order_prob,
                     checkpoint_every=args.checkpoint_every,
                     resume_from=resume_from,
+                    control_full_team=bool(args.control_full_team),
                     randomize_round_clock=args.randomize_round_clock,
                     map_rotate_every=args.map_rotate_every,
                     map_cache_dir=map_cache_dir,
@@ -1541,7 +1565,11 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
             pass_records.append(
                 {
                     "pass": pass_idx + 1,
-                    "curriculum_pass": stage.to_dict(pass_num=pass_idx + 1) if stage is not None else None,
+                    "curriculum_pass": (
+                        stage.to_dict(pass_num=pass_idx + 1, control_full_team=bool(args.control_full_team))
+                        if stage is not None
+                        else None
+                    ),
                     "step": result.steps_completed,
                     "gate_score": score,
                     "improved_best": improved,

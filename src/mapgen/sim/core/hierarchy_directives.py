@@ -372,6 +372,18 @@ def slice_l1_directive_agent(directive: L1Directive, agent_idx: int) -> L1Direct
     )
 
 
+def _slice_l1_directive_team(directive: L1Directive, n_att: int) -> L1Directive:
+    """Slice a batched ``[B, A, ...]`` :class:`L1Directive` down to attacking team ``[B, n_att, ...]``."""
+    return L1Directive(
+        has_directive=directive.has_directive[:, :n_att],
+        target_xy=directive.target_xy[:, :n_att, :],
+        watch_yaw=directive.watch_yaw[:, :n_att],
+        urgency=directive.urgency[:, :n_att],
+        utility_intent=directive.utility_intent[:, :n_att],
+        utility_kind=directive.utility_kind[:, :n_att],
+    )
+
+
 def project_l1_directive_obs(directive: L1Directive, agents: Any) -> jax.Array:
     """Re-project a world-anchored :class:`L1Directive` into ``agents`` body frame ``float32[B, A, 14]``."""
     return project_l1_directive_obs_xy_yaw(directive, agents.pos[..., :2], agents.yaw)
@@ -888,9 +900,10 @@ def detect_deployed_ordnance_kind(
     *,
     action: jax.Array | None = None,
     controlled_agent: int | None = None,
+    n_att: int | None = None,
 ) -> jax.Array:
     """Detect the ``int8[B, A]`` ordnance kind (``0..8``) deployed by each agent on this tick."""
-    _batch_size, num_agents = prev_state.agents.alive.shape
+    batch_size, num_agents = prev_state.agents.alive.shape
     frag_decr = next_state.agents.frag_stock.astype(jnp.int32) < prev_state.agents.frag_stock.astype(jnp.int32)
     ub_decr = (
         (
@@ -939,7 +952,15 @@ def detect_deployed_ordnance_kind(
         ),
     ).astype(jnp.int8)
 
-    if action is not None and controlled_agent is not None:
+    if action is not None and n_att is not None:
+        newly_busy = (prev_state.agents.throw_busy_timer[:, :n_att] <= jnp.float32(0.0)) & (
+            next_state.agents.throw_busy_timer[:, :n_att] > jnp.float32(0.0)
+        )
+        req_kind = decode_flat_ordnance_kind(jnp.asarray(action, dtype=jnp.float32)).reshape((batch_size, n_att))
+        ctrl_det = detected[:, :n_att]
+        fallback = jnp.where((ctrl_det == jnp.int8(ORD_NONE)) & newly_busy, req_kind, ctrl_det).astype(jnp.int8)
+        detected = detected.at[:, :n_att].set(fallback)
+    elif action is not None and controlled_agent is not None:
         newly_busy = (prev_state.agents.throw_busy_timer[:, controlled_agent] <= jnp.float32(0.0)) & (
             next_state.agents.throw_busy_timer[:, controlled_agent] > jnp.float32(0.0)
         )
@@ -1241,72 +1262,27 @@ def _order_route_progress(
     return delta.astype(jnp.float32), next_d.astype(jnp.float32), both_reach
 
 
-def _directive_obedience_shaping(
-    prev_state: SimState,
-    next_state: SimState,
+def _compute_no_vis_look_and_posture_shaping(
+    prev_ag: Any,
+    next_ag: Any,
     directive: L1Directive,
-    action: jax.Array,
     *,
-    controlled_agent: int,
-    scale: float,
-    tables: SimStaticTables | None = None,
-    already_fulfilled: jax.Array | None = None,
-    no_vis_spin_penalty: float = _NO_VIS_SPIN_PENALTY,
-    no_vis_spin_penalty_free_err_deg: float = _NO_VIS_SPIN_PENALTY_FREE_ERR_DEG,
-    no_vis_transit_crouch_penalty: float = _NO_VIS_TRANSIT_CROUCH_PENALTY,
-    no_vis_crouch_penalty: float = _NO_VIS_CROUCH_PENALTY,
-    directive_utility_throw_reward: float = _DIRECTIVE_UTILITY_THROW_REWARD,
-    directive_look_align_reward: float = _DIRECTIVE_LOOK_ALIGN_REWARD,
-    uncommanded_utility_press_penalty: float = _UNCOMMANDED_UTILITY_PRESS_PENALTY,
-) -> jax.Array:
-    """Compute per-lane dense obedience shaping for standalone goal-conditioned L0 training.
-
-    Rewards smooth nav-route progress toward ``directive.target_xy``, watch-yaw / level-pitch
-    alignment when no enemy is visible, and frag-throw obedience to ``directive.utility_intent``,
-    while penalizing extreme pitch without visible enemies and commanding movement while stuck.
-    """
-    prev_ag = prev_state.agents
-    next_ag = next_state.agents
-    alive = prev_ag.alive[:, controlled_agent] & next_ag.alive[:, controlled_agent]
-    has_dir = directive.has_directive[:, controlled_agent]
-    target_xy = directive.target_xy[:, controlled_agent, :].astype(jnp.float32)
-    prev_xy = prev_ag.pos[:, controlled_agent, :2].astype(jnp.float32)
-    next_xy = next_ag.pos[:, controlled_agent, :2].astype(jnp.float32)
-    next_dist = jnp.hypot(next_xy[:, 0] - target_xy[:, 0], next_xy[:, 1] - target_xy[:, 1])
-    dist_delta, _, _ = _order_route_progress(
-        prev_xy,
-        next_xy,
-        prev_ag.area_idx[:, controlled_agent],
-        next_ag.area_idx[:, controlled_agent],
-        target_xy,
-        tables=tables,
-        delta_clip=_DIRECTIVE_MOVE_DELTA_CLIP,
-    )
-    urgency = jnp.clip(directive.urgency[:, controlled_agent].astype(jnp.float32), jnp.float32(0.0), jnp.float32(1.0))
-    move_rew = jnp.where(
-        has_dir,
-        jnp.float32(_DIRECTIVE_MOVE_PROGRESS_SCALE) * dist_delta * (jnp.float32(0.5) + jnp.float32(0.5) * urgency),
-        jnp.float32(0.0),
-    )
-
-    ctrl_team = next_ag.team[:, controlled_agent]
-    enemy_vis = (
-        next_state.perception.sight_matrix[:, controlled_agent, :]
-        & next_ag.active_mask
-        & next_ag.alive
-        & (next_ag.team != ctrl_team[:, None])
-        & (next_ag.team != jnp.int8(TEAM_NONE))
-    )
-    no_enemy_vis = ~jnp.any(enemy_vis, axis=-1)
-
-    yaw_rad = jnp.deg2rad(
-        wrap_yaw(next_ag.yaw[:, controlled_agent].astype(jnp.float32) - directive.watch_yaw[:, controlled_agent])
-    )
-    pitch_deg = next_ag.pitch[:, controlled_agent].astype(jnp.float32)
-    pitch_rad = jnp.deg2rad(pitch_deg)
+    sel: int | slice,
+    has_dir: jax.Array,
+    no_enemy_vis: jax.Array,
+    next_dist: jax.Array,
+    no_vis_spin_penalty: float,
+    no_vis_spin_penalty_free_err_deg: float,
+    no_vis_transit_crouch_penalty: float,
+    no_vis_crouch_penalty: float,
+    directive_look_align_reward: float,
+) -> tuple[jax.Array, jax.Array]:
+    """Return ``(pitch_deg, look_and_posture_shaping)`` for out-of-combat L0 directive shaping."""
+    yaw_rad = jnp.deg2rad(wrap_yaw(next_ag.yaw[:, sel].astype(jnp.float32) - directive.watch_yaw[:, sel]))
+    pitch_deg = next_ag.pitch[:, sel].astype(jnp.float32)
     look_rew = jnp.where(
         has_dir & no_enemy_vis,
-        jnp.float32(directive_look_align_reward) * jnp.cos(yaw_rad) * jnp.cos(pitch_rad),
+        jnp.float32(directive_look_align_reward) * jnp.cos(yaw_rad) * jnp.cos(jnp.deg2rad(pitch_deg)),
         jnp.float32(0.0),
     )
     pitch_excess = jnp.clip(
@@ -1314,25 +1290,14 @@ def _directive_obedience_shaping(
         jnp.float32(0.0),
         jnp.float32(1.0),
     )
-    pitch_pen = jnp.where(
-        no_enemy_vis,
-        jnp.float32(_NO_VIS_EXTREME_PITCH_PENALTY) * pitch_excess,
-        jnp.float32(0.0),
-    )
+    pitch_pen = jnp.where(no_enemy_vis, jnp.float32(_NO_VIS_EXTREME_PITCH_PENALTY) * pitch_excess, jnp.float32(0.0))
     yaw_delta_norm = jnp.clip(
-        jnp.abs(
-            wrap_yaw(
-                next_ag.yaw[:, controlled_agent].astype(jnp.float32)
-                - prev_ag.yaw[:, controlled_agent].astype(jnp.float32)
-            )
-        )
+        jnp.abs(wrap_yaw(next_ag.yaw[:, sel].astype(jnp.float32) - prev_ag.yaw[:, sel].astype(jnp.float32)))
         / jnp.float32(MAX_YAW_DELTA_DEG),
         jnp.float32(0.0),
         jnp.float32(1.0),
     )
-    prev_watch_err_deg = jnp.abs(
-        wrap_yaw(prev_ag.yaw[:, controlled_agent].astype(jnp.float32) - directive.watch_yaw[:, controlled_agent])
-    )
+    prev_watch_err_deg = jnp.abs(wrap_yaw(prev_ag.yaw[:, sel].astype(jnp.float32) - directive.watch_yaw[:, sel]))
     spin_free = has_dir & (prev_watch_err_deg > jnp.float32(no_vis_spin_penalty_free_err_deg))
     spin_pen = (
         jnp.where(
@@ -1348,7 +1313,7 @@ def _directive_obedience_shaping(
             no_enemy_vis
             & has_dir
             & (next_dist > jnp.float32(_NO_VIS_TRANSIT_DIST_U))
-            & (next_ag.stance[:, controlled_agent] > jnp.int8(STANCE_STAND)),
+            & (next_ag.stance[:, sel] > jnp.int8(STANCE_STAND)),
             -jnp.float32(no_vis_transit_crouch_penalty),
             jnp.float32(0.0),
         )
@@ -1357,18 +1322,107 @@ def _directive_obedience_shaping(
     )
     no_vis_crouch_pen = (
         jnp.where(
-            no_enemy_vis & (next_ag.stance[:, controlled_agent] > jnp.int8(STANCE_STAND)),
+            no_enemy_vis & (next_ag.stance[:, sel] > jnp.int8(STANCE_STAND)),
             -jnp.float32(no_vis_crouch_penalty),
             jnp.float32(0.0),
         )
         if no_vis_crouch_penalty > 0.0
         else jnp.zeros_like(pitch_deg)
     )
+    return pitch_deg, look_rew + pitch_pen + spin_pen + transit_crouch_pen + no_vis_crouch_pen
 
-    act_f = jnp.asarray(action, dtype=jnp.float32)
-    cmd_speed = jnp.hypot(act_f[:, 0], act_f[:, 1])
-    vel_xy = next_ag.vel[:, controlled_agent, :2].astype(jnp.float32)
-    actual_speed = jnp.hypot(vel_xy[:, 0], vel_xy[:, 1])
+
+def _directive_obedience_shaping(
+    prev_state: SimState,
+    next_state: SimState,
+    directive: L1Directive,
+    action: jax.Array,
+    *,
+    controlled_agent: int,
+    scale: float,
+    tables: SimStaticTables | None = None,
+    n_att: int | None = None,
+    already_fulfilled: jax.Array | None = None,
+    no_vis_spin_penalty: float = _NO_VIS_SPIN_PENALTY,
+    no_vis_spin_penalty_free_err_deg: float = _NO_VIS_SPIN_PENALTY_FREE_ERR_DEG,
+    no_vis_transit_crouch_penalty: float = _NO_VIS_TRANSIT_CROUCH_PENALTY,
+    no_vis_crouch_penalty: float = _NO_VIS_CROUCH_PENALTY,
+    directive_utility_throw_reward: float = _DIRECTIVE_UTILITY_THROW_REWARD,
+    directive_look_align_reward: float = _DIRECTIVE_LOOK_ALIGN_REWARD,
+    uncommanded_utility_press_penalty: float = _UNCOMMANDED_UTILITY_PRESS_PENALTY,
+) -> jax.Array:
+    """Compute per-lane dense obedience shaping for standalone goal-conditioned L0 training.
+
+    Rewards smooth nav-route progress toward ``directive.target_xy``, watch-yaw / level-pitch
+    alignment when no enemy is visible, and frag-throw obedience to ``directive.utility_intent``,
+    while penalizing extreme pitch without visible enemies and commanding movement while stuck.
+    Returns ``float32[B, n_att]`` when ``n_att is not None`` or ``float32[B]`` in single-agent mode.
+    """
+    prev_ag = prev_state.agents
+    next_ag = next_state.agents
+    batch_size = int(prev_ag.alive.shape[0])
+    sel: int | slice = slice(None, n_att) if n_att is not None else controlled_agent
+    alive = prev_ag.alive[:, sel] & next_ag.alive[:, sel] & prev_ag.active_mask[:, sel]
+    has_dir = directive.has_directive[:, sel]
+    target_xy = directive.target_xy[:, sel, :].astype(jnp.float32)
+    prev_xy = prev_ag.pos[:, sel, :2].astype(jnp.float32)
+    next_xy = next_ag.pos[:, sel, :2].astype(jnp.float32)
+    next_dist = jnp.hypot(next_xy[..., 0] - target_xy[..., 0], next_xy[..., 1] - target_xy[..., 1])
+    dist_delta, _, _ = _order_route_progress(
+        prev_xy,
+        next_xy,
+        prev_ag.area_idx[:, sel],
+        next_ag.area_idx[:, sel],
+        target_xy,
+        tables=tables,
+        delta_clip=_DIRECTIVE_MOVE_DELTA_CLIP,
+    )
+    urgency = jnp.clip(directive.urgency[:, sel].astype(jnp.float32), jnp.float32(0.0), jnp.float32(1.0))
+    move_rew = jnp.where(
+        has_dir,
+        jnp.float32(_DIRECTIVE_MOVE_PROGRESS_SCALE) * dist_delta * (jnp.float32(0.5) + jnp.float32(0.5) * urgency),
+        jnp.float32(0.0),
+    )
+
+    ctrl_team = next_ag.team[:, sel]
+    if n_att is not None:
+        enemy_vis = (
+            next_state.perception.sight_matrix[:, :n_att, :]
+            & next_ag.active_mask[:, None, :]
+            & next_ag.alive[:, None, :]
+            & (next_ag.team[:, None, :] != ctrl_team[:, :, None])
+            & (next_ag.team[:, None, :] != jnp.int8(TEAM_NONE))
+        )
+    else:
+        enemy_vis = (
+            next_state.perception.sight_matrix[:, controlled_agent, :]
+            & next_ag.active_mask
+            & next_ag.alive
+            & (next_ag.team != ctrl_team[:, None])
+            & (next_ag.team != jnp.int8(TEAM_NONE))
+        )
+    no_enemy_vis = ~jnp.any(enemy_vis, axis=-1)
+
+    pitch_deg, look_posture_rew = _compute_no_vis_look_and_posture_shaping(
+        prev_ag,
+        next_ag,
+        directive,
+        sel=sel,
+        has_dir=has_dir,
+        no_enemy_vis=no_enemy_vis,
+        next_dist=next_dist,
+        no_vis_spin_penalty=no_vis_spin_penalty,
+        no_vis_spin_penalty_free_err_deg=no_vis_spin_penalty_free_err_deg,
+        no_vis_transit_crouch_penalty=no_vis_transit_crouch_penalty,
+        no_vis_crouch_penalty=no_vis_crouch_penalty,
+        directive_look_align_reward=directive_look_align_reward,
+    )
+
+    act_raw = jnp.asarray(action, dtype=jnp.float32)
+    act_f = act_raw.reshape((batch_size, n_att, -1)) if n_att is not None else act_raw
+    cmd_speed = jnp.hypot(act_f[..., 0], act_f[..., 1])
+    vel_xy = next_ag.vel[:, sel, :2].astype(jnp.float32)
+    actual_speed = jnp.hypot(vel_xy[..., 0], vel_xy[..., 1])
     ordered_speed = jnp.minimum(cmd_speed, jnp.float32(1.0)) * jnp.float32(_STUCK_WALK_BASE_SPEED)
     stuck_limit = jnp.maximum(
         ordered_speed * jnp.float32(_STUCK_WALK_SPEED_FRAC),
@@ -1383,17 +1437,18 @@ def _directive_obedience_shaping(
         prev_state,
         next_state,
         action=action,
-        controlled_agent=controlled_agent,
-    )[:, controlled_agent]
+        controlled_agent=controlled_agent if n_att is None else None,
+        n_att=n_att,
+    )[:, sel]
     # Latch the in-progress grenade order while L0 holds/cooks so L1 stride updates mid-cook
     # credit the original grenade that L0 started executing instead of penalizing it.
-    prev_ck = prev_ag.cooking_kind[:, controlled_agent].astype(jnp.int8)
+    prev_ck = prev_ag.cooking_kind[:, sel].astype(jnp.int8)
     was_cooking = (prev_ck > jnp.int8(ORD_NONE)) & (prev_ck < jnp.int8(NUM_ORD_KINDS))
-    eff_utility_kind = jnp.where(was_cooking, prev_ck, directive.utility_kind[:, controlled_agent]).astype(jnp.int8)
+    eff_utility_kind = jnp.where(was_cooking, prev_ck, directive.utility_kind[:, sel]).astype(jnp.int8)
     util_rew = _directive_utility_obedience_term(
         deployed_kind,
         next_pos_xy=next_xy,
-        next_yaw=next_ag.yaw[:, controlled_agent],
+        next_yaw=next_ag.yaw[:, sel],
         next_pitch=pitch_deg,
         has_dir=has_dir | was_cooking,
         target_xy=target_xy,
@@ -1405,7 +1460,9 @@ def _directive_obedience_shaping(
         no_util_order = (~has_dir) | (eff_utility_kind == jnp.int8(ORD_NONE))
         if already_fulfilled is not None:
             no_util_order = no_util_order | already_fulfilled.astype(jnp.bool_)
-        uncommanded_util_press = no_util_order & (~was_cooking) & (act_f[:, FLAT_DEPLOY_UTILITY_IDX] > jnp.float32(0.0))
+        uncommanded_util_press = (
+            no_util_order & (~was_cooking) & (act_f[..., FLAT_DEPLOY_UTILITY_IDX] > jnp.float32(0.0))
+        )
         util_press_pen = jnp.where(
             uncommanded_util_press,
             -jnp.float32(uncommanded_utility_press_penalty),
@@ -1413,17 +1470,7 @@ def _directive_obedience_shaping(
         )
     else:
         util_press_pen = jnp.zeros_like(pitch_deg)
-    total = (
-        move_rew
-        + look_rew
-        + pitch_pen
-        + spin_pen
-        + transit_crouch_pen
-        + no_vis_crouch_pen
-        + stuck_pen
-        + util_rew
-        + util_press_pen
-    ) * jnp.float32(scale)
+    total = (move_rew + look_posture_rew + stuck_pen + util_rew + util_press_pen) * jnp.float32(scale)
     return jnp.where(alive, total, jnp.float32(0.0)).astype(jnp.float32)
 
 
@@ -1489,6 +1536,7 @@ def _update_directive_cooking_fulfillment(
     deployed_all: jax.Array,
     *,
     controlled_agent: int,
+    n_att: int | None = None,
 ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
     """Compute ``(eff_already_fulfilled_ctrl, next_fulfilled, next_eligible, next_from_cur)`` for one L0 tick."""
     prev_ck = state.sim_state.agents.cooking_kind.astype(jnp.int8)
@@ -1507,10 +1555,11 @@ def _update_directive_cooking_fulfillment(
         & (deployed_all == state.directive.utility_kind)
         & jnp.where(was_cooking, prev_from_cur, jnp.bool_(True))
     )
+    sel: int | slice = slice(None, n_att) if n_att is not None else controlled_agent
     eff_already_fulfilled = jnp.where(
-        was_cooking[:, controlled_agent],
-        ~prev_eligible[:, controlled_agent],
-        state.utility_fulfilled[:, controlled_agent],
+        was_cooking[:, sel],
+        ~prev_eligible[:, sel],
+        state.utility_fulfilled[:, sel],
     )
     next_fulfilled = state.utility_fulfilled | matched_util
     started_cook = (~was_cooking) & is_cooking_next
@@ -1558,12 +1607,128 @@ def _validate_synthetic_directive_wrapper_args(
         )
 
 
+def _project_directive_obs_for_step(
+    directive: L1Directive,
+    fulfilled: jax.Array,
+    sim_state: SimState,
+    *,
+    controlled_agent: int,
+    n_att: int | None,
+) -> jax.Array:
+    """Project masked ``directive`` into single-agent ``[B, D]`` or full-team ``[B * n_att, D]`` obs."""
+    if n_att is not None:
+        batch_size = int(sim_state.agents.alive.shape[0])
+        obs_directive = mask_directive_utility_for_obs(
+            _slice_l1_directive_team(directive, n_att),
+            fulfilled[:, :n_att],
+            sim_state.agents.cooking_kind[:, :n_att],
+        )
+        return project_l1_directive_obs_xy_yaw(
+            obs_directive,
+            sim_state.agents.pos[:, :n_att, :2],
+            sim_state.agents.yaw[:, :n_att],
+        ).reshape((batch_size * n_att, L1_DIRECTIVE_DIM))
+    obs_directive = mask_directive_utility_for_obs(
+        slice_l1_directive_agent(directive, controlled_agent),
+        fulfilled[:, controlled_agent],
+        sim_state.agents.cooking_kind[:, controlled_agent],
+    )
+    return project_l1_directive_obs_xy_yaw(
+        obs_directive,
+        sim_state.agents.pos[:, controlled_agent, :2],
+        sim_state.agents.yaw[:, controlled_agent],
+    )
+
+
+def _maybe_renew_l0_directives(
+    k_dir: PRNGKey,
+    next_sim_state: SimState,
+    *,
+    tables: SimStaticTables,
+    eff_dropout: float | jax.Array,
+    cur_directive: L1Directive,
+    cur_fulfilled: jax.Array,
+    cur_from_cur: jax.Array,
+    directive_renew_ticks: int,
+    directive_utility_order_prob_scale: float,
+    directive_local_radius_u: float,
+) -> tuple[L1Directive, jax.Array, jax.Array]:
+    """Periodically renew synthetic L1 directives on ``directive_renew_ticks`` boundaries."""
+    if directive_renew_ticks <= 0:
+        return cur_directive, cur_fulfilled, cur_from_cur
+    renew = (next_sim_state.tick > jnp.int32(0)) & (
+        (next_sim_state.tick % jnp.int32(directive_renew_ticks)) == jnp.int32(0)
+    )
+
+    def _do_renew(
+        operand: tuple[PRNGKey, L1Directive, jax.Array, jax.Array],
+    ) -> tuple[L1Directive, jax.Array, jax.Array]:
+        key_in, c_dir, c_ful, c_cur = operand
+        fresh_dir = _sample_l1_directives_with_dropout(
+            key_in,
+            next_sim_state,
+            tables,
+            eff_dropout,
+            utility_order_prob_scale=directive_utility_order_prob_scale,
+            local_radius_u=directive_local_radius_u,
+        )
+        return (
+            _select_lane_mask(renew, fresh_dir, c_dir),
+            jnp.where(renew[:, None], jnp.bool_(False), c_ful),
+            jnp.where(renew[:, None], jnp.bool_(False), c_cur),
+        )
+
+    def _skip_renew(
+        operand: tuple[PRNGKey, L1Directive, jax.Array, jax.Array],
+    ) -> tuple[L1Directive, jax.Array, jax.Array]:
+        _, c_dir, c_ful, c_cur = operand
+        return c_dir, c_ful, c_cur
+
+    return jax.lax.cond(jnp.any(renew), _do_renew, _skip_renew, (k_dir, cur_directive, cur_fulfilled, cur_from_cur))
+
+
+def _wrap_team_directive_auto_reset(
+    raw_step: StepFn[L0DirectiveEnvState, jax.Array, Any],
+    reset_fn: ResetFn[L0DirectiveEnvState, jax.Array, Any],
+) -> StepFn[L0DirectiveEnvState, jax.Array, Any]:
+    """Wrap full-team directive step with per-env-lane auto-reset over ``B * n_att`` policy lanes."""
+
+    def _team_auto_reset_step(
+        key: PRNGKey,
+        state: L0DirectiveEnvState,
+        action: jax.Array,
+        params: Any,
+    ) -> tuple[L0DirectiveEnvState, StepOut]:
+        step_key, reset_key = jax.random.split(key)
+        next_state, step_out = raw_step(step_key, state, action, params)
+        done_flat = jnp.logical_or(step_out.terminated, step_out.truncated)
+        batch_size = int(state.sim_state.agents.alive.shape[0])
+        n_att_local = int(state.sim_state.agents.alive.shape[1]) // 2
+        done_b = jnp.any(done_flat.reshape((batch_size, n_att_local)), axis=1)
+
+        def _do_reset() -> tuple[L0DirectiveEnvState, jax.Array]:
+            reset_state, reset_obs = reset_fn(reset_key, params)
+            merged_state = _select_lane_mask(done_b, reset_state, next_state)
+            merged_obs = jnp.where(done_flat[:, None], reset_obs, step_out.obs)
+            return merged_state, merged_obs
+
+        merged_state, merged_obs = jax.lax.cond(jnp.any(done_b), _do_reset, lambda: (next_state, step_out.obs))
+        info = dict(step_out.info)
+        info["final_obs"] = step_out.obs
+        return merged_state, make_step_out(
+            merged_obs, step_out.reward, step_out.terminated, step_out.truncated, info=info
+        )
+
+    return _team_auto_reset_step
+
+
 def wrap_level0_env_with_synthetic_directives(
     base_spec: EnvSpec,
     base_reset: ResetFn[SimState, jax.Array, Any],
     base_step: StepFn[SimState, jax.Array, Any],
     *,
     controlled_agent: int = 0,
+    control_full_team: bool = False,
     auto_reset: bool = True,
     directive_renew_ticks: int = 0,
     directive_reward_scale: float = 1.0,
@@ -1622,9 +1787,12 @@ def wrap_level0_env_with_synthetic_directives(
             utility_order_prob_scale=directive_utility_order_prob_scale,
             local_radius_u=directive_local_radius_u,
         )
-        dir_obs = project_l1_directive_obs_agent(directive, sim_state.agents, controlled_agent)
-        obs = jnp.concatenate([base_obs.astype(jnp.float32), dir_obs], axis=-1)
         fulfilled = jnp.zeros(sim_state.agents.alive.shape, dtype=jnp.bool_)
+        n_att_reset = (int(sim_state.agents.alive.shape[1]) // 2) if control_full_team else None
+        dir_obs = _project_directive_obs_for_step(
+            directive, fulfilled, sim_state, controlled_agent=controlled_agent, n_att=n_att_reset
+        )
+        obs = jnp.concatenate([base_obs.astype(jnp.float32), dir_obs], axis=-1)
         return (
             L0DirectiveEnvState(
                 sim_state=sim_state,
@@ -1645,11 +1813,14 @@ def wrap_level0_env_with_synthetic_directives(
         params: Any,
     ) -> tuple[L0DirectiveEnvState, StepOut]:
         k_env, k_dir = jax.random.split(key)
+        batch_size, num_agents = state.sim_state.agents.alive.shape
+        n_att: int | None = (num_agents // 2) if control_full_team else None
+        sel: int | slice = slice(None, n_att) if n_att is not None else controlled_agent
         if ordered_step is not None:
             unfulfilled_util = jnp.where(
-                state.utility_fulfilled[:, controlled_agent],
+                state.utility_fulfilled[:, sel],
                 jnp.int8(ORD_NONE),
-                state.directive.utility_kind[:, controlled_agent],
+                state.directive.utility_kind[:, sel],
             ).astype(jnp.int8)
             next_sim_state, out = ordered_step(
                 k_env,
@@ -1658,7 +1829,7 @@ def wrap_level0_env_with_synthetic_directives(
                 params,
                 ordered_utility_kind=latch_ordered_utility_kind(
                     unfulfilled_util,
-                    state.sim_state.agents.cooking_kind[:, controlled_agent],
+                    state.sim_state.agents.cooking_kind[:, sel],
                 ),
             )
         else:
@@ -1669,85 +1840,51 @@ def wrap_level0_env_with_synthetic_directives(
             state.sim_state,
             next_sim_state,
             action=action,
-            controlled_agent=controlled_agent,
+            controlled_agent=controlled_agent if n_att is None else None,
+            n_att=n_att,
         )
         eff_already_fulfilled, next_fulfilled, next_eligible, next_from_cur = _update_directive_cooking_fulfillment(
-            state, next_sim_state, deployed_all, controlled_agent=controlled_agent
-        )
-        directive_reward = (
-            jnp.where(
-                out.terminated | out.truncated,
-                jnp.float32(0.0),
-                _directive_obedience_shaping(
-                    state.sim_state,
-                    next_sim_state,
-                    state.directive,
-                    action,
-                    controlled_agent=controlled_agent,
-                    scale=directive_reward_scale,
-                    tables=tables,
-                    already_fulfilled=eff_already_fulfilled,
-                    no_vis_spin_penalty=no_vis_spin_penalty,
-                    no_vis_spin_penalty_free_err_deg=no_vis_spin_penalty_free_err_deg,
-                    no_vis_transit_crouch_penalty=no_vis_transit_crouch_penalty,
-                    no_vis_crouch_penalty=no_vis_crouch_penalty,
-                    directive_utility_throw_reward=directive_utility_throw_reward,
-                    directive_look_align_reward=directive_look_align_reward,
-                    uncommanded_utility_press_penalty=uncommanded_utility_press_penalty,
-                ),
-            )
-            if directive_reward_scale > 0.0
-            else jnp.zeros_like(reward)
+            state, next_sim_state, deployed_all, controlled_agent=controlled_agent, n_att=n_att
         )
         if directive_reward_scale > 0.0:
+            raw_dir_rew = _directive_obedience_shaping(
+                state.sim_state,
+                next_sim_state,
+                state.directive,
+                action,
+                controlled_agent=controlled_agent,
+                scale=directive_reward_scale,
+                tables=tables,
+                n_att=n_att,
+                already_fulfilled=eff_already_fulfilled,
+                no_vis_spin_penalty=no_vis_spin_penalty,
+                no_vis_spin_penalty_free_err_deg=no_vis_spin_penalty_free_err_deg,
+                no_vis_transit_crouch_penalty=no_vis_transit_crouch_penalty,
+                no_vis_crouch_penalty=no_vis_crouch_penalty,
+                directive_utility_throw_reward=directive_utility_throw_reward,
+                directive_look_align_reward=directive_look_align_reward,
+                uncommanded_utility_press_penalty=uncommanded_utility_press_penalty,
+            )
+            if n_att is not None:
+                raw_dir_rew = raw_dir_rew.reshape((batch_size * n_att,))
+            directive_reward = jnp.where(out.terminated | out.truncated, jnp.float32(0.0), raw_dir_rew)
             reward = reward + directive_reward
-        if directive_renew_ticks > 0:
-            renew = (next_sim_state.tick > jnp.int32(0)) & (
-                (next_sim_state.tick % jnp.int32(directive_renew_ticks)) == jnp.int32(0)
-            )
-
-            def _do_renew(
-                operand: tuple[PRNGKey, L1Directive, jax.Array, jax.Array],
-            ) -> tuple[L1Directive, jax.Array, jax.Array]:
-                key_in, cur_dir, cur_fulfilled, cur_from_cur = operand
-                fresh_dir = _sample_l1_directives_with_dropout(
-                    key_in,
-                    next_sim_state,
-                    tables,
-                    eff_dropout,
-                    utility_order_prob_scale=directive_utility_order_prob_scale,
-                    local_radius_u=directive_local_radius_u,
-                )
-                return (
-                    _select_lane_mask(renew, fresh_dir, cur_dir),
-                    jnp.where(renew[:, None], jnp.bool_(False), cur_fulfilled),
-                    jnp.where(renew[:, None], jnp.bool_(False), cur_from_cur),
-                )
-
-            def _skip_renew(
-                operand: tuple[PRNGKey, L1Directive, jax.Array, jax.Array],
-            ) -> tuple[L1Directive, jax.Array, jax.Array]:
-                _, cur_dir, cur_fulfilled, cur_from_cur = operand
-                return cur_dir, cur_fulfilled, cur_from_cur
-
-            next_directive, next_fulfilled, next_from_cur = jax.lax.cond(
-                jnp.any(renew),
-                _do_renew,
-                _skip_renew,
-                (k_dir, state.directive, next_fulfilled, next_from_cur),
-            )
         else:
-            next_directive = state.directive
-        ctrl_directive = slice_l1_directive_agent(next_directive, controlled_agent)
-        obs_directive = mask_directive_utility_for_obs(
-            ctrl_directive,
-            next_fulfilled[:, controlled_agent],
-            next_sim_state.agents.cooking_kind[:, controlled_agent],
+            directive_reward = jnp.zeros_like(reward)
+        next_directive, next_fulfilled, next_from_cur = _maybe_renew_l0_directives(
+            k_dir,
+            next_sim_state,
+            tables=tables,
+            eff_dropout=eff_dropout,
+            cur_directive=state.directive,
+            cur_fulfilled=next_fulfilled,
+            cur_from_cur=next_from_cur,
+            directive_renew_ticks=directive_renew_ticks,
+            directive_utility_order_prob_scale=directive_utility_order_prob_scale,
+            directive_local_radius_u=directive_local_radius_u,
         )
-        dir_obs = project_l1_directive_obs_xy_yaw(
-            obs_directive,
-            next_sim_state.agents.pos[:, controlled_agent, :2],
-            next_sim_state.agents.yaw[:, controlled_agent],
+        dir_obs = _project_directive_obs_for_step(
+            next_directive, next_fulfilled, next_sim_state, controlled_agent=controlled_agent, n_att=n_att
         )
         obs = jnp.concatenate([out.obs.astype(jnp.float32), dir_obs], axis=-1)
         info = dict(out.info)
@@ -1763,7 +1900,9 @@ def wrap_level0_env_with_synthetic_directives(
         ), make_step_out(obs, reward, out.terminated, out.truncated, info=info)
 
     step_fn: StepFn[L0DirectiveEnvState, jax.Array, Any] = (
-        auto_reset_step(_raw_step, reset_fn) if auto_reset else _raw_step
+        _wrap_team_directive_auto_reset(_raw_step, reset_fn)
+        if (auto_reset and control_full_team)
+        else (auto_reset_step(_raw_step, reset_fn) if auto_reset else _raw_step)
     )
     return spec, reset_fn, step_fn
 
