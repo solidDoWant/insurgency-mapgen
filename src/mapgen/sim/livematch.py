@@ -243,7 +243,7 @@ def _model_action(model: CoreModel, spec: MapSpec, c: _Carry) -> tuple[SimAction
         lower_seen = seen_flat if low_is_v6 else slice_l0_obs(seen_flat, spec.config.caps)
         if takes_directive(model.lower, int(lower_seen.shape[-1])):
             proj_fn = project_l1_directive_obs_v5 if is_legacy_v5_model(model.lower) else project_l1_directive_obs
-            dir_obs = proj_fn(directive, c.state.agents)
+            dir_obs = proj_fn(directive, c.state.agents, tables=spec.tables)
             dir_obs_flat = dir_obs.reshape(batch * agents, int(dir_obs.shape[-1]))
             l0_in = jnp.concatenate([lower_seen, dir_obs_flat], axis=-1)
         else:

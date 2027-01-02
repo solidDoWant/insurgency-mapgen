@@ -1912,7 +1912,7 @@ def test_waypoint_progress_above_threshold_never_triggers_stuck_recovery() -> No
     state, _ = sim_reset(jax.random.key(12), spec.tables, spec.config, batch_size=1, rules=spec.rules)
     stage0 = jnp.asarray([0], dtype=jnp.int32)
 
-    # 1) Horizontal XY progress >=48u every 15 ticks never triggers recovery.
+    # 1) Horizontal XY progress >=48u every (WAYPOINT_STUCK_TICKS - 5) ticks never triggers recovery.
     start_pos = jnp.asarray([[(0.0, -30.0, 0.0), (400.0, 0.0, 0.0)]], dtype=jnp.float32)
     ag = state.agents._replace(
         pos=start_pos,
@@ -1924,8 +1924,9 @@ def test_waypoint_progress_above_threshold_never_triggers_stuck_recovery() -> No
     prev_pos = start_pos
     y_val = -30.0
     direction = 1.0
+    progress_period = max(1, WAYPOINT_STUCK_TICKS - 5)
     for tick in range(WAYPOINT_STUCK_TICKS * 2 + 5):
-        if tick > 0 and tick % 15 == 0:
+        if tick > 0 and tick % progress_period == 0:
             y_val += direction * (WAYPOINT_STUCK_MIN_PROGRESS + 2.0)
             direction *= -1.0
         cur_pos = jnp.asarray([[(0.0, y_val, 0.0), (400.0, 0.0, 0.0)]], dtype=jnp.float32)
@@ -1952,8 +1953,8 @@ def test_waypoint_progress_above_threshold_never_triggers_stuck_recovery() -> No
     )
     prev_z = ladder_start
     for tick in range(1, WAYPOINT_STUCK_TICKS + 15):
-        # Climb 3u/tick vertically up to 75u (>= 72u ladder threshold) and back down.
-        z_val = float(min(tick % 50, 50 - (tick % 50)) * 3.0)
+        # Climb 8u/tick up to 80u (>= 72u ladder threshold within 10 ticks < WAYPOINT_STUCK_TICKS).
+        z_val = float(min(tick % 20, 20 - (tick % 20)) * 8.0)
         cur_z = jnp.asarray([[(50.0, 50.0, z_val), (400.0, 0.0, 0.0)]], dtype=jnp.float32)
         ag_z = ag_z._replace(pos=cur_z)
         wp_out = advance_waypoint_state(ag_z, spec.tables, stage0, prev_pos=prev_z)

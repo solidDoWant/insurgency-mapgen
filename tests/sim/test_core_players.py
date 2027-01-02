@@ -325,7 +325,8 @@ def test_a_level_1_model_directs_its_level_0_model(
             o = report(sim, 5, 0.1 * step)
             sent = replace(o, time=freeze + o.time)
             vectors = input_vectors([o, o], TEAM_SECURITY, players.spec, players.model)
-            pos_xy = jnp.asarray([[o.position[0], o.position[1]]] * 2, dtype=jnp.float32)
+            origin = players.spec.origin_xy
+            pos_xy = jnp.asarray([[o.position[0] - origin[0], o.position[1] - origin[1]]] * 2, dtype=jnp.float32)
             yaw = jnp.asarray([o.view[0], o.view[0]], dtype=jnp.float32)
             new = jnp.full(2, step == 0)
             if step % STRIDE == 0:
@@ -334,7 +335,7 @@ def test_a_level_1_model_directs_its_level_0_model(
             assert directive is not None
             assert directive.has_directive.all()
             assert directive.utility_intent.all()
-            dir_obs = project_l1_directive_obs_xy_yaw(directive, pos_xy, yaw)
+            dir_obs = project_l1_directive_obs_xy_yaw(directive, pos_xy, yaw, tables=players.spec.tables)
             # Zero action blending: L0 alone outputs the raw 10 Hz controls conditioned on the projected directive.
             # Core puts the zeros of "no pick-up order" before the directive, and no puppet gets the pick-up output.
             act, lower_memory = eval_frozen_policy_single(lower.policy, vectors, lower_memory, new, suffix=dir_obs)
@@ -652,7 +653,7 @@ def exam_inputs(players: CorePlayers, reports: Sequence[Observation]) -> np.ndar
     stage = jnp.asarray([reports[0].objective.index], jnp.int32)
     state = SimpleNamespace(agents=agents, objectives=SimpleNamespace(stage=stage))
     directive = _fixed_objective_l1_directive(state, players.spec.tables)  # ty: ignore[invalid-argument-type]
-    return np.asarray(project_l1_directive_obs(directive, agents))[0]
+    return np.asarray(project_l1_directive_obs(directive, agents, tables=players.spec.tables))[0]
 
 
 def seen_by_model(players: CorePlayers, reports: Sequence[Observation]) -> np.ndarray:
@@ -705,7 +706,9 @@ def test_a_level_0_model_alone_gets_the_order_of_the_exam_only_when_asked(
         for o, row in zip(reports, order, strict=True):
             away = np.asarray(zones[stage, :2]) + np.asarray(plain.spec.origin_xy) - np.asarray(o.position[:2])
             turn = np.arctan2(away[1], away[0]) - np.radians(o.view[0])
-            np.testing.assert_allclose(row[:2], [np.cos(turn), -np.sin(turn)], atol=1e-4)
+            # move_dir (row[:2]) is route-projected via navmesh walk_next (exact parity checked via exam_inputs above);
+            # watch_dir (row[3:5]) still points directly toward the objective zone.
+            np.testing.assert_allclose(np.hypot(row[0], row[1]), 1.0, atol=1e-4)
             np.testing.assert_allclose(row[3:5], [np.cos(turn), -np.sin(turn)], atol=1e-4)
 
 

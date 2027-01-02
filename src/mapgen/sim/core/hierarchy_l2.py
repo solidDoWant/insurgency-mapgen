@@ -692,7 +692,7 @@ def _eval_commander_l1_on_ctrl(
     obs_full_ctrl = build_obs_agents(
         st, ctx.config, start_agent=s0, stop_agent=s1, max_ticks=ctx.resolved_max_ticks, tables=params
     )
-    l2_order_ctrl = project_l2_order_obs(orders, st.agents)[:, s0:s1, :]
+    l2_order_ctrl = project_l2_order_obs(orders, st.agents, tables=params)[:, s0:s1, :]
     l1_mask_ctrl = (
         l1_utility_action_mask(st.agents, st.pickups, st.world)[:, s0:s1, :]
         if is_l1_act
@@ -722,11 +722,12 @@ def _decode_commander_l0_ctrl(
     obs_l0_ctrl: jax.Array,
     directive: L1Directive,
     ord_mask_ctrl: jax.Array,
+    params: SimStaticTables,
     s0: int,
     s1: int,
 ) -> tuple[SimAction, jax.Array]:
     """Evaluate frozen L0 on controlled slots ``[s0, s1)`` and decode into a full-team ``SimAction``."""
-    l1_dir_obs_ctrl = project_l1_directive_obs(directive, carry.state.agents)[:, s0:s1, :]
+    l1_dir_obs_ctrl = project_l1_directive_obs(directive, carry.state.agents, tables=params)[:, s0:s1, :]
     l0_flat_ctrl, next_l0_h_ctrl = eval_frozen_policy_per_agent(
         l0_policy,
         obs_l0_ctrl,
@@ -880,6 +881,7 @@ def _commander_tick_ctrl_action(
                 obs_l0_ctrl=obs_l0_ctrl,
                 directive=next_directive,
                 ord_mask_ctrl=ord_mask_ctrl,
+                params=params,
                 s0=s0,
                 s1=s1,
             )
@@ -985,6 +987,7 @@ def _commander_tick_ctrl_action(
         obs_l0_ctrl=obs_l0_ctrl,
         directive=next_directive,
         ord_mask_ctrl=ord_mask_ctrl,
+        params=params,
         s0=s0,
         s1=s1,
     )

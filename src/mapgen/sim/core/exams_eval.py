@@ -950,7 +950,10 @@ def _select_full_team_flat_actions(
         if fixed_objective_directive and lower_params is None:
             obj_dir = _fixed_objective_l1_directive(carry.state, tables)
             fixed_suffix_flat = _slice_ctrl_agents(
-                project_l1_directive_obs(obj_dir, carry.state.agents), ctrl_start, ctrl_end, use_slice=use_slice
+                project_l1_directive_obs(obj_dir, carry.state.agents, tables=tables),
+                ctrl_start,
+                ctrl_end,
+                use_slice=use_slice,
             ).reshape(batch_size * num_ctrl, -1)
         cand_act_flat, cand_h_flat = _eval_policy_step(
             policy_params,
@@ -996,7 +999,10 @@ def _select_full_team_flat_actions(
             carry.last_policy_action, pol_act_ctrl, ctrl_start, ctrl_end, use_slice=use_slice
         )
         dir_obs_flat = _slice_ctrl_agents(
-            project_l1_directive_obs(next_dir, carry.state.agents), ctrl_start, ctrl_end, use_slice=use_slice
+            project_l1_directive_obs(next_dir, carry.state.agents, tables=tables),
+            ctrl_start,
+            ctrl_end,
+            use_slice=use_slice,
         ).reshape(batch_size * num_ctrl, -1)
         low_h_flat = _slice_ctrl_agents(carry.lower_hidden, ctrl_start, ctrl_end, use_slice=use_slice).reshape(
             batch_size * num_ctrl, -1
@@ -1119,7 +1125,7 @@ def _select_single_agent_flat_actions(
     fixed_suffix_ctrl: jax.Array | None = None
     if fixed_objective_directive and lower_params is None:
         obj_dir = _fixed_objective_l1_directive(carry.state, tables)
-        fixed_suffix_ctrl = project_l1_directive_obs(obj_dir, carry.state.agents)[:, controlled_agent, :]
+        fixed_suffix_ctrl = project_l1_directive_obs(obj_dir, carry.state.agents, tables=tables)[:, controlled_agent, :]
     pol_key, low_key = jax.random.split(act_key)
     cand_pol_act, cand_pol_h = _eval_policy_step(
         policy_params,
@@ -1161,7 +1167,7 @@ def _select_single_agent_flat_actions(
             if stride > 1
             else cand_dir
         )
-        ctrl_dir_obs = project_l1_directive_obs(next_dir, carry.state.agents)[:, controlled_agent, :]
+        ctrl_dir_obs = project_l1_directive_obs(next_dir, carry.state.agents, tables=tables)[:, controlled_agent, :]
         low_cat_masks = _flat_ord_cat_masks(lower_meta, ord_mask_ctrl)
         l0_act, next_low_h = _eval_policy_step(
             lower_params,
@@ -1927,7 +1933,7 @@ def _eval_l2_lower_stack(
 
         def _eval_l1_net(obs_in: jax.Array) -> tuple[jax.Array, jax.Array]:
             l2_order_obs = _slice_ctrl_agents(
-                project_l2_order_obs(next_orders, carry.state.agents),
+                project_l2_order_obs(next_orders, carry.state.agents, tables=tables),
                 ctrl_start,
                 ctrl_end,
                 use_slice=use_slice,
@@ -2010,7 +2016,7 @@ def _eval_l2_lower_stack(
         next_dir = _bot_order_to_l1_directive(next_orders, carry.state.agents)
 
     dir_obs_flat = _slice_ctrl_agents(
-        project_l1_directive_obs(next_dir, carry.state.agents),
+        project_l1_directive_obs(next_dir, carry.state.agents, tables=tables),
         ctrl_start,
         ctrl_end,
         use_slice=use_slice,
@@ -3097,7 +3103,7 @@ def _l1_obedience_select_action(
             else ord_mask_flat
         )
         l2_order_obs = _slice_ctrl_agents(
-            project_l2_order_obs(carry.active_orders, carry.state.agents),
+            project_l2_order_obs(carry.active_orders, carry.state.agents, tables=tables),
             ctrl_start,
             ctrl_end,
             use_slice=use_slice,
@@ -3156,7 +3162,7 @@ def _l1_obedience_select_action(
 
     if l0_params is not None and l0_obs_norm is not None and l0_meta is not None:
         dir_obs_flat = _slice_ctrl_agents(
-            project_l1_directive_obs(next_dir, carry.state.agents),
+            project_l1_directive_obs(next_dir, carry.state.agents, tables=tables),
             ctrl_start,
             ctrl_end,
             use_slice=use_slice,

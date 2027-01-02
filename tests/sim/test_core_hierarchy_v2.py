@@ -737,3 +737,156 @@ def test_joint_l1_repeating_same_utility_kind_does_not_double_pay_fulfilled() ->
     # Clearing utility_kind (ORD_SMOKE -> ORD_NONE) resets utility_fulfilled to False.
     carried_none = _carry_joint_utility_fulfilled(state_smoke, _dir(ORD_NONE, active=True))
     assert not bool(jnp.any(carried_none))
+
+
+def _make_wall_route_test_tables() -> tuple[Any, float]:
+    """Build a synthetic 5-area nav table with a wall blocking 0->2 and an SDF-free unrouted area 3."""
+    from mapgen.sim.core.state import NO_INDEX  # noqa: PLC0415
+
+    base_spec = default_training_map_spec(num_agents=2, num_rays=8, enable_rays=True)
+    # 0: (100, 100) start; 1: (100, 300) doorway (+Y); 2: (300, 100) behind wall (+X);
+    # 3: (100, 180) unrouted SDF-free (+Y); 4: (500, 100) unreachable behind wall.
+    centers = jnp.array(
+        [
+            [100.0, 100.0, 0.0],
+            [100.0, 300.0, 0.0],
+            [300.0, 100.0, 0.0],
+            [100.0, 180.0, 0.0],
+            [500.0, 100.0, 0.0],
+        ],
+        dtype=jnp.float32,
+    )
+    d12 = float(np.hypot(200.0, 200.0))
+    walk_dist = np.full((5, 5), np.float32(np.inf), dtype=np.float32)
+    np.fill_diagonal(walk_dist, 0.0)
+    walk_dist[0, 1] = walk_dist[1, 0] = 200.0
+    walk_dist[1, 2] = walk_dist[2, 1] = d12
+    walk_dist[0, 2] = walk_dist[2, 0] = 200.0 + d12
+
+    walk_next = np.full((5, 5), NO_INDEX, dtype=np.int32)
+    np.fill_diagonal(walk_next, np.arange(5, dtype=np.int32))
+    walk_next[0, 1], walk_next[1, 0] = 1, 0
+    walk_next[1, 2], walk_next[2, 1] = 2, 1
+    walk_next[0, 2], walk_next[2, 0] = 1, 1
+
+    sdf = np.full((40, 40), 32.0, dtype=np.float32)
+    sdf[11:14, :] = -16.0  # wall at x in [176..224]
+    tables = base_spec.tables._replace(
+        area_centers=centers,
+        num_areas=jnp.int32(5),
+        walk_dist=jnp.asarray(walk_dist),
+        walk_next=jnp.asarray(walk_next),
+        walk_target_col=None,
+        area_grid=None,
+        area_grid_meta=None,
+        hull_sdf_stand=jnp.asarray(sdf),
+    )
+    return tables, 200.0 + d12
+
+
+def test_route_projected_hierarchy_obs_around_wall_and_direct_when_clear() -> None:
+    """L2 order and L1 directive projections route around walls via walk_next and stay direct when clear."""
+    from mapgen.sim.core.hierarchy import project_l1_directive_obs_agent  # noqa: PLC0415
+    from mapgen.sim.core.step_waypoints import WAYPOINT_STUCK_TICKS  # noqa: PLC0415
+    from mapgen.sim.core.waypoints_pallas import _WAYPOINT_STUCK_TICKS  # noqa: PLC0415
+
+    assert WAYPOINT_STUCK_TICKS == 15
+    assert _WAYPOINT_STUCK_TICKS == 15
+
+    tables, expected_route_dist = _make_wall_route_test_tables()
+    agents = SimpleNamespace(
+        pos=jnp.array([[[100.0, 100.0, 0.0]]], dtype=jnp.float32),
+        yaw=jnp.array([[0.0]], dtype=jnp.float32),
+        area_idx=jnp.array([[0]], dtype=jnp.int32),
+    )
+
+    def _order_to(tx: float, ty: float) -> BotOrder:
+        return BotOrder(
+            goal_kind=jnp.array([[GOAL_TAKE]], dtype=jnp.int8),
+            target_xy=jnp.array([[[tx, ty]]], dtype=jnp.float32),
+            urgency=jnp.array([[1.0]], dtype=jnp.float32),
+            utility_intent=jnp.array([[False]], dtype=jnp.bool_),
+            has_order=jnp.array([True], dtype=jnp.bool_),
+        )
+
+    def _dir_to(tx: float, ty: float) -> L1Directive:
+        return L1Directive(
+            has_directive=jnp.array([[True]], dtype=jnp.bool_),
+            target_xy=jnp.array([[[tx, ty]]], dtype=jnp.float32),
+            watch_yaw=jnp.array([[0.0]], dtype=jnp.float32),
+            urgency=jnp.array([[1.0]], dtype=jnp.float32),
+            utility_intent=jnp.array([[False]], dtype=jnp.bool_),
+            utility_kind=jnp.array([[ORD_NONE]], dtype=jnp.int8),
+        )
+
+    # 1) Wall separates agent (area 0) from target (area 2 at (300, 100)):
+    #    - tables=None: straight through wall (+X -> fwd=1, right=0, dist=200)
+    #    - tables=tables: routes via doorway area 1 at (100, 300) (+Y -> fwd=0, right=-1, dist=200+d12)
+    ord_wall, dir_wall = _order_to(300.0, 100.0), _dir_to(300.0, 100.0)
+    np.testing.assert_allclose(
+        np.asarray(project_l2_order_obs(ord_wall, agents))[0, 0, 5:8],
+        [1.0, 0.0, 200.0 / L2_ORDER_DIST_SCALE],
+        atol=1e-5,
+    )
+    l2_routed = np.asarray(project_l2_order_obs(ord_wall, agents, tables=tables))[0, 0]
+    np.testing.assert_allclose(
+        l2_routed[5:8], [0.0, -1.0, min(expected_route_dist / L2_ORDER_DIST_SCALE, 1.0)], atol=1e-5
+    )
+    np.testing.assert_allclose(
+        np.asarray(
+            project_l2_order_obs(ord_wall, agents, tables=tables, target_area=jnp.array([[2]], dtype=jnp.int32))
+        )[0, 0],
+        l2_routed,
+        atol=1e-6,
+    )
+
+    np.testing.assert_allclose(
+        np.asarray(project_l1_directive_obs(dir_wall, agents))[0, 0, 0:3],
+        [1.0, 0.0, 200.0 / L1_TARGET_SCALE],
+        atol=1e-5,
+    )
+    l1_routed = np.asarray(project_l1_directive_obs(dir_wall, agents, tables=tables))[0, 0]
+    np.testing.assert_allclose(l1_routed[0:3], [0.0, -1.0, min(expected_route_dist / L1_TARGET_SCALE, 1.0)], atol=1e-5)
+    np.testing.assert_allclose(
+        np.asarray(
+            project_l1_directive_obs_agent(
+                dir_wall, agents, 0, tables=tables, target_area=jnp.array([2], dtype=jnp.int32)
+            )
+        )[0],
+        l1_routed,
+        atol=1e-6,
+    )
+
+    # 2) Same nav area (area 0 -> (130, 100)): direct Euclidean vector.
+    ord_same, dir_same = _order_to(130.0, 100.0), _dir_to(130.0, 100.0)
+    np.testing.assert_allclose(
+        np.asarray(project_l2_order_obs(ord_same, agents, tables=tables))[0, 0, 5:8],
+        [1.0, 0.0, 30.0 / L2_ORDER_DIST_SCALE],
+        atol=1e-5,
+    )
+    np.testing.assert_allclose(
+        np.asarray(project_l1_directive_obs(dir_same, agents, tables=tables))[0, 0, 0:3],
+        [1.0, 0.0, 30.0 / L1_TARGET_SCALE],
+        atol=1e-5,
+    )
+
+    # 3) Unrouted area 3 with SDF-free straight line (straight_free=True): direct Euclidean vector.
+    ord_free, dir_free = _order_to(100.0, 180.0), _dir_to(100.0, 180.0)
+    np.testing.assert_allclose(
+        np.asarray(project_l2_order_obs(ord_free, agents, tables=tables))[0, 0, 5:8],
+        [0.0, -1.0, 80.0 / L2_ORDER_DIST_SCALE],
+        atol=1e-5,
+    )
+    np.testing.assert_allclose(
+        np.asarray(project_l1_directive_obs(dir_free, agents, tables=tables))[0, 0, 0:3],
+        [0.0, -1.0, 80.0 / L1_TARGET_SCALE],
+        atol=1e-5,
+    )
+
+    # 4) Unreachable area 4 behind wall (unrouted & SDF-blocked): clean Euclidean fallback, no NaN/inf.
+    l2_unreach = np.asarray(project_l2_order_obs(_order_to(500.0, 100.0), agents, tables=tables))[0, 0]
+    l1_unreach = np.asarray(project_l1_directive_obs(_dir_to(500.0, 100.0), agents, tables=tables))[0, 0]
+    assert np.all(np.isfinite(l2_unreach))
+    assert np.all(np.isfinite(l1_unreach))
+    np.testing.assert_allclose(l2_unreach[5:8], [1.0, 0.0, 400.0 / L2_ORDER_DIST_SCALE], atol=1e-5)
+    np.testing.assert_allclose(l1_unreach[0:3], [1.0, 0.0, 400.0 / L1_TARGET_SCALE], atol=1e-5)

@@ -81,10 +81,14 @@ from mapgen.sim.core.hierarchy_directives import (
     _HierStrideCarry,
     _l2_order_progress_reward,
     _order_route_progress,
+    _resolve_target_area_xy,
+    _slice_and_resolve_team_directive,
     decode_l1_directive,
     detect_deployed_ordnance_kind,
     l1_order_obs_dim,
     project_l1_directive_obs,
+    project_l1_directive_obs_agent,
+    project_l1_directive_obs_xy_yaw,
 )
 from mapgen.sim.core.hierarchy_frozen import (
     _align_lower_obs,
@@ -890,6 +894,8 @@ def _make_joint_level1_team_step_fn(
             num_agents=num_agents,
         )
 
+        anchored_att, dir_target_area_att = _slice_and_resolve_team_directive(anchored_directive, n_att, tbl)
+
         def _body(
             scan_carry: tuple[_HierStrideCarry, jax.Array], tick_key: PRNGKey
         ) -> tuple[tuple[_HierStrideCarry, jax.Array], _LowerTickSample]:
@@ -904,7 +910,6 @@ def _make_joint_level1_team_step_fn(
                 tables=tbl,
                 l0_only=use_l0_only_obs,
             )
-            dir_obs_all = project_l1_directive_obs(anchored_directive, carry.state.agents)
             ord_mask_att = ordnance_action_mask(carry.state.agents, carry.state.pickups, carry.state.world)[
                 :, :n_att, :
             ].reshape((policy_batch, -1))
@@ -916,7 +921,14 @@ def _make_joint_level1_team_step_fn(
                 lower_obs_norm=lower_obs_norm,
                 lower_popart=lpa,
                 raw_obs=obs_att.reshape((policy_batch, lower_raw_obs_dim)),
-                suffix=dir_obs_all[:, :n_att, :].reshape((policy_batch, L1_DIRECTIVE_DIM)),
+                suffix=project_l1_directive_obs_xy_yaw(
+                    anchored_att,
+                    carry.state.agents.pos[:, :n_att, :2],
+                    carry.state.agents.yaw[:, :n_att],
+                    cur_area=carry.state.agents.area_idx[:, :n_att],
+                    tables=tbl,
+                    target_area=dir_target_area_att,
+                ).reshape((policy_batch, L1_DIRECTIVE_DIM)),
                 hidden_in=carry.lower_hidden[:, :n_att, :].reshape((policy_batch, lower_h_dim)),
                 prev_done=done_flat,
                 target_obs_dim=lower_obs_dim,
@@ -1196,6 +1208,10 @@ def _make_joint_level1_single_step_fn(
             num_agents=num_agents,
         )
 
+        dir_target_area_ctrl = _resolve_target_area_xy(
+            anchored_directive.target_xy[:, controlled_agent : controlled_agent + 1, :], tbl
+        )[:, 0]
+
         def _body(
             scan_carry: tuple[_HierStrideCarry, jax.Array], tick_key: PRNGKey
         ) -> tuple[tuple[_HierStrideCarry, jax.Array], _LowerTickSample]:
@@ -1209,7 +1225,13 @@ def _make_joint_level1_single_step_fn(
                 tables=tbl,
                 l0_only=use_l0_only_obs,
             )
-            dir_obs_all = project_l1_directive_obs(anchored_directive, carry.state.agents)
+            dir_obs_ctrl = project_l1_directive_obs_agent(
+                anchored_directive,
+                carry.state.agents,
+                controlled_agent,
+                tables=tbl,
+                target_area=dir_target_area_ctrl,
+            )
             ord_mask_ctrl = ordnance_action_mask(carry.state.agents, carry.state.pickups, carry.state.world)[
                 :, controlled_agent, :
             ]
@@ -1220,7 +1242,7 @@ def _make_joint_level1_single_step_fn(
                 lower_obs_norm=lower_obs_norm,
                 lower_popart=lpa,
                 raw_obs=obs_ctrl,
-                suffix=dir_obs_all[:, controlled_agent, :],
+                suffix=dir_obs_ctrl,
                 hidden_in=carry.lower_hidden[:, controlled_agent, :],
                 prev_done=carry.done,
                 target_obs_dim=lower_obs_dim,
@@ -1949,7 +1971,7 @@ def make_joint_level1_train_step_with_params(
         lower_popart: PopArtState,
         tbl: SimStaticTables,
     ) -> jax.Array:
-        dir_obs_all = project_l1_directive_obs(final_hier.active_directive, final_hier.sim_state.agents)
+        dir_obs_all = project_l1_directive_obs(final_hier.active_directive, final_hier.sim_state.agents, tables=tbl)
         if cfg.control_full_team:
             raw_obs = build_obs_agents(
                 final_hier.sim_state,

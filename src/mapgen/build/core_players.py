@@ -264,8 +264,9 @@ class CorePlayers:
             return np.asarray(actions), np.asarray(after)
 
     def anchor_directives(self, observations: Sequence[Observation], l1_actions: np.ndarray) -> L1Directive:
-        """Anchor L1 6-dim directive outputs into world frame at the issue tick."""
-        pos_xy = np.asarray([[o.position[0], o.position[1]] for o in observations], np.float32)
+        """Anchor L1 6-dim directive outputs into core map-origin frame at the issue tick."""
+        origin = self.spec.origin_xy
+        pos_xy = np.asarray([[o.position[0] - origin[0], o.position[1] - origin[1]] for o in observations], np.float32)
         yaw = np.asarray([o.view[0] for o in observations], np.float32)
         with jax.default_device(jax.devices("cpu")[0]):
             return self._decode_directive(
@@ -287,7 +288,8 @@ class CorePlayers:
         """Re-project world-anchored ``directive`` into body frame and evaluate the lower L0 model."""
         assert self._act_lower is not None
         assert self.model.lower is not None
-        pos_xy = np.asarray([[o.position[0], o.position[1]] for o in observations], np.float32)
+        origin = self.spec.origin_xy
+        pos_xy = np.asarray([[o.position[0] - origin[0], o.position[1] - origin[1]] for o in observations], np.float32)
         yaw = np.asarray([o.view[0] for o in observations], np.float32)
         wp = self._active_waypoints if waypoint_area_idx is None else waypoint_area_idx
         with jax.default_device(jax.devices("cpu")[0]):
@@ -295,7 +297,9 @@ class CorePlayers:
                 observations, self.model.team, self.spec, self.model.lower, waypoint_area_idx=wp, hands=hands
             )
             if takes_directive(self.model.lower, int(vectors.shape[-1])):
-                dir_obs = self._project_directive(directive, jnp.asarray(pos_xy), jnp.asarray(yaw))
+                dir_obs = self._project_directive(
+                    directive, jnp.asarray(pos_xy), jnp.asarray(yaw), tables=self.spec.tables
+                )
                 l0_in = jnp.concatenate([vectors, dir_obs], axis=-1)
             else:
                 l0_in = vectors

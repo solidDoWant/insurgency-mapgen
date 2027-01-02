@@ -383,7 +383,7 @@ def test_maybe_renew_l2_orders_cond_parity_and_skip(
     renew_mask = (next_state.tick > jnp.int32(0)) & ((next_state.tick // jnp.int32(r)) != (prev_tick // jnp.int32(r)))
     ref_fresh = sample_synthetic_l2_orders(key, next_state, tables, dropout_prob=0.25)
     ref_orders = _select_lane_mask(renew_mask, ref_fresh, prev_orders)
-    ref_proj = project_l2_order_obs(ref_orders, next_state.agents)
+    ref_proj = project_l2_order_obs(ref_orders, next_state.agents, tables=tables)
     ref_ord_obs = ref_proj[:, :n_att, :] if n_att is not None else ref_proj[:, 0, :]
     ref_obs = jnp.concatenate([final_obs[..., :base_obs_dim], ref_ord_obs], axis=-1)
 

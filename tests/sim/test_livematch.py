@@ -120,9 +120,9 @@ def test_the_simulator_plays_rounds_to_their_end(
 ) -> None:
     project, directed = livematch.project_l1_directive_obs, []
 
-    def spy(*arguments: Any) -> Any:
+    def spy(*arguments: Any, **kwargs: Any) -> Any:
         directed.append(True)
-        return project(*arguments)
+        return project(*arguments, **kwargs)
 
     monkeypatch.setattr(livematch, "project_l1_directive_obs", spy)
     model = None

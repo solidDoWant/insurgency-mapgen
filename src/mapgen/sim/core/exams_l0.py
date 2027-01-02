@@ -2348,7 +2348,7 @@ def _eval_l0_obedience_rollout_jit(
             ),
             utility_intent=carry.active_directive.utility_intent & (~mask_util_obs),
         )
-        dir_obs = project_l1_directive_obs_agent(obs_dir, carry.state.agents, controlled_agent)
+        dir_obs = project_l1_directive_obs_agent(obs_dir, carry.state.agents, controlled_agent, tables=tables)
         ord_mask_ctrl = ordnance_action_mask(carry.state.agents, carry.state.pickups, carry.state.world)[
             :, controlled_agent, :
         ]
