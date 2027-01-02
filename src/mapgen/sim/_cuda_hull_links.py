@@ -58,6 +58,7 @@ _NVRTC_PATH_ENV: Final = "MAPGEN_NVRTC_PATH"
 
 _CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MAJOR: Final = 75
 _CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MINOR: Final = 76
+_CU_DEVICE_ATTRIBUTE_MEMORY_POOLS_SUPPORTED: Final = 115
 _CU_STREAM_NON_BLOCKING: Final = 1
 _BLOCK_SIZE: Final = 256
 _SCAN_BLOCK: Final = 256
@@ -1005,18 +1006,278 @@ __device__ __forceinline__ void sort_ray_hits(
     }
 }
 
-__device__ __forceinline__ bool binary_search_i64(
+__device__ __forceinline__ int binary_search_i64_idx(
     const long long* __restrict__ keys, int n, long long target
 ) {
     int lo = 0, hi = n - 1;
     while (lo <= hi) {
         int mid = (lo + hi) >> 1;
         long long v = keys[mid];
-        if (v == target) return true;
+        if (v == target) return mid;
         if (v < target) lo = mid + 1;
         else hi = mid - 1;
     }
-    return false;
+    return -1;
+}
+
+#define MAX_OPEN_BASE_HITS   64
+#define MAX_OPEN_MERGED_HITS 128
+
+__device__ __forceinline__ bool merged_hit_less(
+    double z1, int s1, int f1,
+    double z2, int s2, int f2
+) {
+    long long q1 = -llrint(z1 * 1000.0);
+    long long q2 = -llrint(z2 * 1000.0);
+    if (q1 != q2) return q1 < q2;
+    if (s1 != s2) return s1 < s2;
+    return f1 < f2;
+}
+
+__device__ __forceinline__ void sort_merged_hits(
+    double* hz, int* hf, int* hs, unsigned char* hfl, int n
+) {
+    if (n <= 32) {
+        for (int i = 1; i < n; ++i) {
+            double kz = hz[i];
+            int kf = hf[i];
+            int ks = hs[i];
+            unsigned char kfl = hfl[i];
+            int j = i - 1;
+            while (j >= 0 && merged_hit_less(kz, ks, kf, hz[j], hs[j], hf[j])) {
+                hz[j + 1] = hz[j];
+                hf[j + 1] = hf[j];
+                hs[j + 1] = hs[j];
+                hfl[j + 1] = hfl[j];
+                --j;
+            }
+            hz[j + 1] = kz;
+            hf[j + 1] = kf;
+            hs[j + 1] = ks;
+            hfl[j + 1] = kfl;
+        }
+        return;
+    }
+    auto sift_down = [&](int root, int end) {
+        while (2 * root + 1 < end) {
+            int child = 2 * root + 1;
+            if (child + 1 < end && merged_hit_less(
+                hz[child], hs[child], hf[child],
+                hz[child + 1], hs[child + 1], hf[child + 1])) {
+                child += 1;
+            }
+            if (merged_hit_less(hz[root], hs[root], hf[root],
+                                hz[child], hs[child], hf[child])) {
+                double tz = hz[root]; hz[root] = hz[child]; hz[child] = tz;
+                int tf = hf[root]; hf[root] = hf[child]; hf[child] = tf;
+                int ts = hs[root]; hs[root] = hs[child]; hs[child] = ts;
+                unsigned char tfl = hfl[root]; hfl[root] = hfl[child]; hfl[child] = tfl;
+                root = child;
+            } else {
+                return;
+            }
+        }
+    };
+    for (int i = n / 2 - 1; i >= 0; --i) sift_down(i, n);
+    for (int end = n - 1; end > 0; --end) {
+        double tz = hz[0]; hz[0] = hz[end]; hz[end] = tz;
+        int tf = hf[0]; hf[0] = hf[end]; hf[end] = tf;
+        int ts = hs[0]; hs[0] = hs[end]; hs[end] = ts;
+        unsigned char tfl = hfl[0]; hfl[0] = hfl[end]; hfl[end] = tfl;
+        sift_down(0, end);
+    }
+}
+
+__device__ __noinline__ int scan_opening_ray_inline(
+    const double* __restrict__ hit_z,
+    const int* __restrict__ hit_face,
+    const unsigned char* __restrict__ hit_meta,
+    int start,
+    int n,
+    int face_base,
+    const float* __restrict__ open_low,
+    const float* __restrict__ open_high,
+    const unsigned long long* __restrict__ open_mask,
+    int open_r0,
+    int open_r1,
+    unsigned long long bit_mask,
+    float* __restrict__ out_floors,
+    float* __restrict__ out_free,
+    int g_ray
+) {
+    if (n <= 0) return 0;
+    if (n > MAX_OPEN_BASE_HITS) return -1;
+
+    int base_depth[MAX_OPEN_BASE_HITS];
+    unsigned char base_flags[MAX_OPEN_BASE_HITS]; // bit 0: to_end, bit 1: from_top
+
+    double m_z[MAX_OPEN_MERGED_HITS];
+    int m_face[MAX_OPEN_MERGED_HITS];
+    int m_step[MAX_OPEN_MERGED_HITS];
+    unsigned char m_flags[MAX_OPEN_MERGED_HITS]; // bit 0: walkable, bit 1: inner
+
+    int d = 0;
+    long long prev_q = 0;
+    int prev_step = 0;
+    bool prev_inner = false;
+    for (int k = 0; k < n; ++k) {
+        double h = hit_z[start + k];
+        int f = hit_face[start + k];
+        unsigned char meta = hit_meta[start + k];
+        int step = ((int)(meta & 3)) - 1;
+        bool walk = (meta & 4) != 0;
+        bool inner = (meta & 8) != 0;
+        long long q = llrint(h * 1000.0);
+        bool repeat = (k > 0) && (q == prev_q) && (step == prev_step) && (step != 0) && !(inner || prev_inner);
+        prev_q = q;
+        prev_step = step;
+        prev_inner = inner;
+
+        d += (repeat ? 0 : step);
+        if (d < 0) d = 0;
+        base_depth[k] = d;
+        base_flags[k] = 0;
+
+        m_z[k] = h;
+        m_face[k] = f;
+        m_step[k] = step;
+        m_flags[k] = (unsigned char)((walk ? 1 : 0) | (inner ? 2 : 0));
+    }
+
+    int m_n = n;
+    int next_face = face_base + 2;
+
+    int k = 0;
+    while (k < n) {
+        if (base_depth[k] <= 0) {
+            ++k;
+            continue;
+        }
+        int rs = k;
+        while (k + 1 < n && base_depth[k + 1] > 0) {
+            ++k;
+        }
+        int re = k;
+        double r_top = hit_z[start + rs];
+        double r_low = (re + 1 < n) ? hit_z[start + re + 1] : d_neg_inf();
+
+        for (int j = rs; j <= re; ++j) {
+            double zj = hit_z[start + j];
+            double bj = (j + 1 < n) ? hit_z[start + j + 1] : d_neg_inf();
+            if (!(zj - bj > 2.0 * WALL_EDGE_D)) continue;
+            for (int r = open_r0; r < open_r1; ++r) {
+                if ((open_mask[r] & bit_mask) == 0ULL) continue;
+                double low = (double)open_low[r];
+                double high = (double)open_high[r];
+                double top = fmin(high, zj - WALL_EDGE_D);
+                double whole = fmin(high, r_top - WALL_EDGE_D) - fmax(low, r_low);
+                if ((whole > SAME_D) && (top - fmax(low, bj) > 2.0 * WALL_EDGE_D)) {
+                    bool again = (low > bj + SAME_D);
+                    int need = again ? 2 : 1;
+                    if (m_n + need > MAX_OPEN_MERGED_HITS) return -1;
+                    m_z[m_n] = top;
+                    m_face[m_n] = next_face++;
+                    m_step[m_n] = -base_depth[j];
+                    m_flags[m_n] = 2;
+                    ++m_n;
+                    if (again) {
+                        m_z[m_n] = low;
+                        m_face[m_n] = next_face++;
+                        m_step[m_n] = base_depth[j];
+                        m_flags[m_n] = 2;
+                        ++m_n;
+                    } else {
+                        base_flags[j] |= 1;
+                    }
+                    if (top >= zj - SAME_D) {
+                        base_flags[j] |= 2;
+                    }
+                }
+            }
+        }
+        ++k;
+    }
+
+    int ended_cnt = 0;
+    for (int j = 0; j < n; ++j) {
+        double zj = hit_z[start + j];
+        double bj = (j + 1 < n) ? hit_z[start + j + 1] : d_neg_inf();
+        if (ended_cnt > 0 && base_depth[j] > 0 && (zj - bj > SAME_D) && ((base_flags[j] & 2) == 0)) {
+            if (m_n + 2 > MAX_OPEN_MERGED_HITS) return -1;
+            m_z[m_n] = zj - WALL_EDGE_D;
+            m_face[m_n] = next_face++;
+            m_step[m_n] = -base_depth[j];
+            m_flags[m_n] = 2;
+            ++m_n;
+            m_z[m_n] = zj - 2.0 * WALL_EDGE_D;
+            m_face[m_n] = next_face++;
+            m_step[m_n] = base_depth[j];
+            m_flags[m_n] = 2;
+            ++m_n;
+        }
+        if (base_flags[j] & 1) {
+            ++ended_cnt;
+        }
+    }
+
+    if (m_n > n) {
+        sort_merged_hits(m_z, m_face, m_step, m_flags, m_n);
+    }
+
+    int depth = 0;
+    double ceiling = d_pos_inf();
+    double last = 0.0;
+    double kept_z[LAYERS];
+    double kept_room[LAYERS];
+    int found = 0;
+
+    prev_q = 0;
+    prev_step = 0;
+    prev_inner = false;
+    for (int i = 0; i < m_n; ++i) {
+        double h = m_z[i];
+        int step = m_step[i];
+        bool walk = (m_flags[i] & 1) != 0;
+        bool inner = (m_flags[i] & 2) != 0;
+        long long q = llrint(h * 1000.0);
+
+        bool repeat = (i > 0) && (q == prev_q) && (step == prev_step) && (step != 0) && !(inner || prev_inner);
+        prev_q = q;
+        prev_step = step;
+        prev_inner = inner;
+        if (repeat) continue;
+
+        double room = fmin(ceiling - h, OPEN_D);
+        bool is_floor = (step >= 0) && (depth == 0) && walk && (room >= STANCE_PRONE) &&
+                        ((found == 0) || (last - h >= SAME_D));
+        if (is_floor) {
+            if (found < LAYERS) {
+                kept_z[found] = h;
+                kept_room[found] = room;
+            }
+            found += 1;
+            last = h;
+        }
+        bool zero_depth = (depth == 0);
+        if (step == 0 && zero_depth) {
+            ceiling = h;
+        }
+        depth += step;
+        if (depth < 0) depth = 0;
+        if (step < 0 && depth == 0) {
+            ceiling = h;
+        }
+    }
+
+    if (found > LAYERS) {
+        return -1;
+    }
+    for (int slot = 0; slot < found; ++slot) {
+        int src = found - 1 - slot;
+        out_floors[g_ray * LAYERS + slot] = (float)kept_z[src];
+        out_free[g_ray * LAYERS + slot] = (float)kept_room[src];
+    }
+    return found;
 }
 
 extern "C" __global__ void scan_layers_kernel(
@@ -1025,8 +1286,14 @@ extern "C" __global__ void scan_layers_kernel(
     int* __restrict__ hit_face,
     unsigned char* __restrict__ hit_meta,
     const unsigned char* __restrict__ is_full,
-    const long long* __restrict__ opening_keys,
-    int n_opening_keys,
+    const int* __restrict__ sh_joined_counts,
+    int face_base,
+    const long long* __restrict__ open_cell_keys,
+    const int* __restrict__ open_cell_offsets,
+    const float* __restrict__ open_low,
+    const float* __restrict__ open_high,
+    const unsigned long long* __restrict__ open_mask,
+    int n_open_cells,
     const double* __restrict__ box_origins,
     const int* __restrict__ box_nys,
     const int* __restrict__ box_cell_offsets,
@@ -1048,7 +1315,12 @@ extern "C" __global__ void scan_layers_kernel(
         out_free[g_ray * LAYERS + s] = 0.0f;
     }
 
-    if (n_opening_keys > 0) {
+    int open_r0 = 0;
+    int open_r1 = 0;
+    unsigned long long open_bit_mask = 0ULL;
+    bool has_open = false;
+
+    if (n_open_cells > 0) {
         int b = find_box_for_cell(box_cell_offsets, n_boxes, g_ray);
         int local = g_ray - box_cell_offsets[b];
         int ny = box_nys[b];
@@ -1059,10 +1331,34 @@ extern "C" __global__ void scan_layers_kernel(
         long long cx = (long long)floor(px / 8.0);
         long long cy = (long long)floor(py / 8.0);
         long long key = cx * (1LL << 32) + cy;
-        if (binary_search_i64(opening_keys, n_opening_keys, key)) {
-            patch_flags[g_ray] = 2;
-            atomicAdd(d_patch_count, 1);
-            return;
+        int c_idx = binary_search_i64_idx(open_cell_keys, n_open_cells, key);
+        if (c_idx >= 0) {
+            int sh_n = (sh_joined_counts != nullptr) ? sh_joined_counts[g_ray] : 0;
+            if (sh_n > 0) {
+                patch_flags[g_ray] = 2;
+                atomicAdd(d_patch_count, 1);
+                return;
+            }
+            double inner_x = px - (double)cx * 8.0 - 0.5;
+            double inner_y = py - (double)cy * 8.0 - 0.5;
+            if (inner_x == rint(inner_x) && inner_y == rint(inner_y)) {
+                int ix_in = (int)inner_x;
+                int iy_in = (int)inner_y;
+                if (ix_in >= 0 && ix_in < 8 && iy_in >= 0 && iy_in < 8) {
+                    unsigned long long bm = 1ULL << (unsigned int)(ix_in * 8 + iy_in);
+                    int r0 = open_cell_offsets[c_idx];
+                    int r1 = open_cell_offsets[c_idx + 1];
+                    for (int r = r0; r < r1; ++r) {
+                        if ((open_mask[r] & bm) != 0ULL) {
+                            has_open = true;
+                            open_r0 = r0;
+                            open_r1 = r1;
+                            open_bit_mask = bm;
+                            break;
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -1072,6 +1368,24 @@ extern "C" __global__ void scan_layers_kernel(
     int found = 0;
     if (n > 0) {
         sort_ray_hits(hit_z, hit_face, hit_meta, start, n);
+
+        if (has_open) {
+            int res = scan_opening_ray_inline(
+                hit_z, hit_face, hit_meta, start, n, face_base,
+                open_low, open_high, open_mask, open_r0, open_r1, open_bit_mask,
+                out_floors, out_free, g_ray
+            );
+            if (res < 0) {
+                patch_flags[g_ray] = 2;
+                atomicAdd(d_patch_count, 1);
+                return;
+            }
+            found = res;
+            if (is_full[g_ray] && found == 0) {
+                out_floors[g_ray * LAYERS + 0] = f_pos_inf();
+            }
+            return;
+        }
 
         int depth = 0;
         double ceiling = d_pos_inf();
@@ -1134,6 +1448,103 @@ extern "C" __global__ void scan_layers_kernel(
 
     if (is_full[g_ray] && found == 0) {
         out_floors[g_ray * LAYERS + 0] = f_pos_inf();
+    }
+}
+
+extern "C" __global__ void compact_flagged_rays_kernel(
+    const unsigned char* __restrict__ patch_flags,
+    const int* __restrict__ ray_offsets,
+    const int* __restrict__ sh_joined_counts,
+    const unsigned char* __restrict__ is_full,
+    const unsigned char* __restrict__ inside_flags,
+    const int* __restrict__ ray_entered,
+    int* __restrict__ d_cursor,
+    int* __restrict__ out_g_rays,
+    unsigned char* __restrict__ out_flags,
+    unsigned char* __restrict__ out_is_full,
+    unsigned char* __restrict__ out_inside,
+    int* __restrict__ out_entered,
+    int* __restrict__ out_hit_counts,
+    int* __restrict__ out_sh_counts,
+    int total_cells
+) {
+    int g_ray = blockIdx.x * blockDim.x + threadIdx.x;
+    if (g_ray >= total_cells) return;
+    unsigned char pf = patch_flags[g_ray];
+    if (pf == 0) return;
+    int idx = atomicAdd(d_cursor, 1);
+    out_g_rays[idx] = g_ray;
+    out_flags[idx] = pf;
+    out_is_full[idx] = is_full[g_ray];
+    out_inside[idx] = inside_flags[g_ray];
+    out_entered[idx] = ray_entered[g_ray];
+    out_hit_counts[idx] = ray_offsets[g_ray + 1] - ray_offsets[g_ray];
+    out_sh_counts[idx] = (sh_joined_counts != nullptr) ? sh_joined_counts[g_ray] : 0;
+}
+
+extern "C" __global__ void gather_flagged_hits_kernel(
+    const int* __restrict__ flagged_g_rays,
+    const int* __restrict__ ray_offsets,
+    const double* __restrict__ hit_z,
+    const int* __restrict__ hit_face,
+    const unsigned char* __restrict__ hit_meta,
+    const int* __restrict__ dst_offsets,
+    double* __restrict__ out_hit_z,
+    int* __restrict__ out_hit_face,
+    unsigned char* __restrict__ out_hit_meta,
+    int n_flagged
+) {
+    int idx = blockIdx.x * blockDim.x + threadIdx.x;
+    if (idx >= n_flagged) return;
+    int g_ray = flagged_g_rays[idx];
+    int src = ray_offsets[g_ray];
+    int cnt = ray_offsets[g_ray + 1] - src;
+    int dst = dst_offsets[idx];
+    for (int k = 0; k < cnt; ++k) {
+        out_hit_z[dst + k] = hit_z[src + k];
+        out_hit_face[dst + k] = hit_face[src + k];
+        out_hit_meta[dst + k] = hit_meta[src + k];
+    }
+}
+
+extern "C" __global__ void gather_flagged_sheets_kernel(
+    const int* __restrict__ flagged_g_rays,
+    const int* __restrict__ sh_ray_offsets,
+    const int* __restrict__ sh_joined_counts,
+    const double* __restrict__ sh_low,
+    const double* __restrict__ sh_high,
+    const int* __restrict__ dst_offsets,
+    double* __restrict__ out_sh_low,
+    double* __restrict__ out_sh_high,
+    int n_flagged
+) {
+    int idx = blockIdx.x * blockDim.x + threadIdx.x;
+    if (idx >= n_flagged) return;
+    int g_ray = flagged_g_rays[idx];
+    int cnt = sh_joined_counts[g_ray];
+    if (cnt <= 0) return;
+    int src = sh_ray_offsets[g_ray];
+    int dst = dst_offsets[idx];
+    for (int k = 0; k < cnt; ++k) {
+        out_sh_low[dst + k] = sh_low[src + k];
+        out_sh_high[dst + k] = sh_high[src + k];
+    }
+}
+
+extern "C" __global__ void scatter_patched_layers_kernel(
+    const int* __restrict__ flagged_g_rays,
+    const float* __restrict__ patched_floors,
+    const float* __restrict__ patched_free,
+    float* __restrict__ out_floors,
+    float* __restrict__ out_free,
+    int n_flagged
+) {
+    int idx = blockIdx.x * blockDim.x + threadIdx.x;
+    if (idx >= n_flagged) return;
+    int g_ray = flagged_g_rays[idx];
+    for (int s = 0; s < LAYERS; ++s) {
+        out_floors[g_ray * LAYERS + s] = patched_floors[idx * LAYERS + s];
+        out_free[g_ray * LAYERS + s] = patched_free[idx * LAYERS + s];
     }
 }
 
@@ -2302,13 +2713,57 @@ class _CudaRuntime:
             self._cuda.cuDevicePrimaryCtxRetain(ctypes.byref(self._primary_ctx), self._device),
             "cuDevicePrimaryCtxRetain",
         )
+        self._use_async_alloc = False
+        if self._mem_alloc_async is not None and self._mem_free_async is not None:
+            pools_supported = ctypes.c_int(0)
+            err = self._cuda.cuDeviceGetAttribute(
+                ctypes.byref(pools_supported), _CU_DEVICE_ATTRIBUTE_MEMORY_POOLS_SUPPORTED, self._device
+            )
+            self._use_async_alloc = err == 0 and pools_supported.value != 0
+        self._active_ctx_id: int | None = None
         self._modules: dict[int, tuple[ctypes.c_void_p, dict[str, ctypes.c_void_p]]] = {}
         self._streams: dict[int, ctypes.c_void_p] = {}
         self._ptx: bytes | None = None
 
     def _bind_prototypes(self) -> None:
         self._bind_cuda_prototypes()
+        self._bind_cuda_mem_prototypes()
         self._bind_nvrtc_prototypes()
+
+    def _bind_cuda_mem_prototypes(self) -> None:
+        c = self._cuda
+
+        def _sym(v2: str, v1: str) -> Any:
+            return getattr(c, v2) if hasattr(c, v2) else getattr(c, v1)
+
+        self._mem_alloc = _sym("cuMemAlloc_v2", "cuMemAlloc")
+        self._mem_alloc.argtypes = [ctypes.POINTER(ctypes.c_uint64), ctypes.c_size_t]
+        self._mem_alloc.restype = ctypes.c_int
+        self._mem_free = _sym("cuMemFree_v2", "cuMemFree")
+        self._mem_free.argtypes = [ctypes.c_uint64]
+        self._mem_free.restype = ctypes.c_int
+        if hasattr(c, "cuMemAllocAsync") and hasattr(c, "cuMemFreeAsync"):
+            self._mem_alloc_async: Any = c.cuMemAllocAsync
+            self._mem_alloc_async.argtypes = [ctypes.POINTER(ctypes.c_uint64), ctypes.c_size_t, ctypes.c_void_p]
+            self._mem_alloc_async.restype = ctypes.c_int
+            self._mem_free_async: Any = c.cuMemFreeAsync
+            self._mem_free_async.argtypes = [ctypes.c_uint64, ctypes.c_void_p]
+            self._mem_free_async.restype = ctypes.c_int
+        else:
+            self._mem_alloc_async = None
+            self._mem_free_async = None
+        self._memcpy_htod = _sym("cuMemcpyHtoDAsync_v2", "cuMemcpyHtoD_v2")
+        self._memcpy_htod.argtypes = [ctypes.c_uint64, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p]
+        self._memcpy_htod.restype = ctypes.c_int
+        self._memcpy_dtoh = _sym("cuMemcpyDtoHAsync_v2", "cuMemcpyDtoH_v2")
+        self._memcpy_dtoh.argtypes = [ctypes.c_void_p, ctypes.c_uint64, ctypes.c_size_t, ctypes.c_void_p]
+        self._memcpy_dtoh.restype = ctypes.c_int
+        self._memcpy_dtod = _sym("cuMemcpyDtoDAsync_v2", "cuMemcpyDtoD_v2")
+        self._memcpy_dtod.argtypes = [ctypes.c_uint64, ctypes.c_uint64, ctypes.c_size_t, ctypes.c_void_p]
+        self._memcpy_dtod.restype = ctypes.c_int
+        self._memset_d8 = _sym("cuMemsetD8Async", "cuMemsetD8_v2")
+        self._memset_d8.argtypes = [ctypes.c_uint64, ctypes.c_uint8, ctypes.c_size_t, ctypes.c_void_p]
+        self._memset_d8.restype = ctypes.c_int
 
     def _bind_cuda_prototypes(self) -> None:
         c = self._cuda
@@ -2338,24 +2793,6 @@ class _CudaRuntime:
         c.cuModuleLoadData.restype = ctypes.c_int
         c.cuModuleGetFunction.argtypes = [ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p, ctypes.c_char_p]
         c.cuModuleGetFunction.restype = ctypes.c_int
-        self._mem_alloc = _sym("cuMemAlloc_v2", "cuMemAlloc")
-        self._mem_alloc.argtypes = [ctypes.POINTER(ctypes.c_uint64), ctypes.c_size_t]
-        self._mem_alloc.restype = ctypes.c_int
-        self._mem_free = _sym("cuMemFree_v2", "cuMemFree")
-        self._mem_free.argtypes = [ctypes.c_uint64]
-        self._mem_free.restype = ctypes.c_int
-        self._memcpy_htod = _sym("cuMemcpyHtoDAsync_v2", "cuMemcpyHtoD_v2")
-        self._memcpy_htod.argtypes = [ctypes.c_uint64, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p]
-        self._memcpy_htod.restype = ctypes.c_int
-        self._memcpy_dtoh = _sym("cuMemcpyDtoHAsync_v2", "cuMemcpyDtoH_v2")
-        self._memcpy_dtoh.argtypes = [ctypes.c_void_p, ctypes.c_uint64, ctypes.c_size_t, ctypes.c_void_p]
-        self._memcpy_dtoh.restype = ctypes.c_int
-        self._memcpy_dtod = _sym("cuMemcpyDtoDAsync_v2", "cuMemcpyDtoD_v2")
-        self._memcpy_dtod.argtypes = [ctypes.c_uint64, ctypes.c_uint64, ctypes.c_size_t, ctypes.c_void_p]
-        self._memcpy_dtod.restype = ctypes.c_int
-        self._memset_d8 = _sym("cuMemsetD8Async", "cuMemsetD8_v2")
-        self._memset_d8.argtypes = [ctypes.c_uint64, ctypes.c_uint8, ctypes.c_size_t, ctypes.c_void_p]
-        self._memset_d8.restype = ctypes.c_int
         c.cuStreamCreate.argtypes = [ctypes.POINTER(ctypes.c_void_p), ctypes.c_uint]
         c.cuStreamCreate.restype = ctypes.c_int
         c.cuStreamSynchronize.argtypes = [ctypes.c_void_p]
@@ -2430,9 +2867,12 @@ class _CudaRuntime:
             ctx_id = int(self._primary_ctx.value or 0)
         else:
             ctx_id = int(cur.value)
+        prev_ctx_id = self._active_ctx_id
+        self._active_ctx_id = ctx_id
         try:
             yield ctx_id
         finally:
+            self._active_ctx_id = prev_ctx_id
             if pushed:
                 popped = ctypes.c_void_p(0)
                 self._ctx_pop(ctypes.byref(popped))
@@ -2521,17 +2961,32 @@ class _CudaRuntime:
             funcs[name] = fn
         return fn
 
-    def alloc(self, nbytes: int) -> DeviceBuffer:
+    def _current_ctx_id(self) -> int:
+        if self._active_ctx_id is not None:
+            return self._active_ctx_id
+        cur = ctypes.c_void_p(0)
+        self._check_cu(self._cuda.cuCtxGetCurrent(ctypes.byref(cur)), "cuCtxGetCurrent")
+        return int(cur.value or self._primary_ctx.value or 0)
+
+    def alloc(self, nbytes: int, ctx_id: int | None = None) -> DeviceBuffer:
         size = max(1, int(nbytes))
         ptr = ctypes.c_uint64(0)
-        self._check_cu(self._mem_alloc(ctypes.byref(ptr), size), f"cuMemAlloc({size})")
+        if self._use_async_alloc:
+            stream = self._get_stream(self._current_ctx_id() if ctx_id is None else ctx_id)
+            self._check_cu(self._mem_alloc_async(ctypes.byref(ptr), size, stream), f"cuMemAllocAsync({size})")
+        else:
+            self._check_cu(self._mem_alloc(ctypes.byref(ptr), size), f"cuMemAlloc({size})")
         return DeviceBuffer(self, ptr.value, size)
 
     def free_ptr(self, ptr: int) -> None:
         if ptr == 0:
             return
-        with contextlib.suppress(Exception), _LOCK, self.context():
-            self._mem_free(ptr)
+        with contextlib.suppress(Exception), _LOCK, self.context() as ctx_id:
+            if self._use_async_alloc:
+                stream = self._get_stream(ctx_id)
+                self._mem_free_async(ptr, stream)
+            else:
+                self._mem_free(ptr)
 
     def htod(self, ctx_id: int, dst: DeviceBuffer, arr: npt.NDArray[Any]) -> None:
         if arr.nbytes == 0:
@@ -2542,7 +2997,7 @@ class _CudaRuntime:
 
     def upload(self, ctx_id: int, arr: npt.NDArray[Any]) -> DeviceBuffer:
         c_arr = np.ascontiguousarray(arr)
-        buf = self.alloc(max(1, c_arr.nbytes))
+        buf = self.alloc(max(1, c_arr.nbytes), ctx_id=ctx_id)
         if c_arr.nbytes > 0:
             self.htod(ctx_id, buf, c_arr)
         return buf
@@ -2843,9 +3298,50 @@ class _CudaMeshCache:
     # Inside-solid LBVHs
     bvh_solid: _CudaLBVH | None
     bvh_clip: _CudaLBVH | None
-    # Opening keys (sorted unique int64 keys for fast per-ray check)
-    n_opening_keys: int
-    opening_keys: DeviceBuffer | None
+    # Openings CSR for triangles.clip (unique sorted int64 cell keys + per-row intervals/masks)
+    n_open_cells: int
+    open_cell_keys: DeviceBuffer | None
+    open_cell_offsets: DeviceBuffer | None
+    open_low: DeviceBuffer | None
+    open_high: DeviceBuffer | None
+    open_mask: DeviceBuffer | None
+
+
+def _pack_openings_csr(
+    openings: Any,
+    *,
+    clip: bool,
+) -> tuple[
+    npt.NDArray[np.int64],
+    npt.NDArray[np.int32],
+    npt.NDArray[np.float32],
+    npt.NDArray[np.float32],
+    npt.NDArray[np.uint64],
+]:
+    """Pack `openings` rows matching `clip` into CSR arrays keyed by unique sorted int64 cell keys."""
+    empty = (
+        np.zeros(0, np.int64),
+        np.zeros(1, np.int32),
+        np.zeros(0, np.float32),
+        np.zeros(0, np.float32),
+        np.zeros(0, np.uint64),
+    )
+    if openings is None:
+        return empty
+    rows, keys = openings._rows[clip]
+    if len(rows) == 0:
+        return empty
+    if len(keys) > 1 and bool(np.any(keys[1:] < keys[:-1])):
+        order = np.argsort(keys, kind="stable")
+        rows = rows[order]
+        keys = keys[order]
+    starts = np.flatnonzero(np.concatenate([[True], keys[1:] != keys[:-1]]))
+    cell_keys = np.ascontiguousarray(keys[starts], dtype=np.int64)
+    cell_offsets = np.ascontiguousarray(np.concatenate([starts, [len(rows)]]), dtype=np.int32)
+    low = np.ascontiguousarray(openings.low[rows], dtype=np.float32)
+    high = np.ascontiguousarray(openings.high[rows], dtype=np.float32)
+    mask = np.ascontiguousarray(openings.mask[rows], dtype=np.uint64)
+    return cell_keys, cell_offsets, low, high, mask
 
 
 def _upload_non_wall_tris(
@@ -2909,16 +3405,24 @@ def _get_mesh_cache(rt: _CudaRuntime, ctx_id: int, triangles: MeshTriangles, cel
 
     bvh_solid: _CudaLBVH | None = None
     bvh_clip: _CudaLBVH | None = None
-    n_open_keys = 0
+    n_open_cells = 0
     d_open_keys: DeviceBuffer | None = None
+    d_open_offsets: DeviceBuffer | None = None
+    d_open_low: DeviceBuffer | None = None
+    d_open_high: DeviceBuffer | None = None
+    d_open_mask: DeviceBuffer | None = None
     if triangles.mesh is not None:
         bvh_solid = _build_cuda_lbvh(rt, ctx_id, triangles.mesh, triangles.own, is_clip=False)
         if triangles.clip:
             bvh_clip = _build_cuda_lbvh(rt, ctx_id, triangles.mesh, triangles.own, is_clip=True)
-        if triangles.mesh.openings is not None and len(triangles.mesh.openings._cells):
-            okeys = np.ascontiguousarray(triangles.mesh.openings._cells, dtype=np.int64)
-            n_open_keys = len(okeys)
-            d_open_keys = rt.upload(ctx_id, okeys)
+        o_keys, o_offsets, o_low, o_high, o_mask = _pack_openings_csr(triangles.mesh.openings, clip=triangles.clip)
+        if len(o_keys):
+            n_open_cells = len(o_keys)
+            d_open_keys = rt.upload(ctx_id, o_keys)
+            d_open_offsets = rt.upload(ctx_id, o_offsets)
+            d_open_low = rt.upload(ctx_id, o_low)
+            d_open_high = rt.upload(ctx_id, o_high)
+            d_open_mask = rt.upload(ctx_id, o_mask)
 
     rt.sync(ctx_id)
     cache = _CudaMeshCache(
@@ -2941,8 +3445,12 @@ def _get_mesh_cache(rt: _CudaRuntime, ctx_id: int, triangles: MeshTriangles, cel
         sh_ids=d_sh_ids,
         bvh_solid=bvh_solid,
         bvh_clip=bvh_clip,
-        n_opening_keys=n_open_keys,
-        opening_keys=d_open_keys,
+        n_open_cells=n_open_cells,
+        open_cell_keys=d_open_keys,
+        open_cell_offsets=d_open_offsets,
+        open_low=d_open_low,
+        open_high=d_open_high,
+        open_mask=d_open_mask,
     )
     triangles._field_cache[key] = cache
     return cache
@@ -2979,26 +3487,26 @@ class _BatchCtx:
 
 
 @dataclass(frozen=True)
-class _HostPatchData:
-    ray_offsets: npt.NDArray[np.int32]
+class _CompactedPatchData:
+    g_rays: npt.NDArray[np.int32]
+    flags: npt.NDArray[np.uint8]
     is_full: npt.NDArray[np.uint8]
     inside: npt.NDArray[np.uint8]
     entered: npt.NDArray[np.int32]
+    hit_offsets: npt.NDArray[np.int32]
     hit_z: npt.NDArray[np.float64]
     hit_face: npt.NDArray[np.int32]
     hit_meta: npt.NDArray[np.uint8]
-    sh_off: npt.NDArray[np.int32] | None
-    sh_cnt: npt.NDArray[np.int32] | None
+    sh_offsets: npt.NDArray[np.int32] | None
     sh_lo: npt.NDArray[np.float64] | None
     sh_hi: npt.NDArray[np.float64] | None
 
 
 def _collect_box_flagged_hits(
-    g_rays: npt.NDArray[np.int64],
+    c_indices: npt.NDArray[np.int64],
     base: int,
-    patch_flags: npt.NDArray[np.uint8],
     face_base: int,
-    data: _HostPatchData,
+    data: _CompactedPatchData,
 ) -> tuple[
     list[npt.NDArray[np.int64]],
     list[npt.NDArray[np.float64]],
@@ -3013,18 +3521,19 @@ def _collect_box_flagged_hits(
     steps: list[npt.NDArray[np.int64]] = []
     walks: list[npt.NDArray[np.bool_]] = []
     inners: list[npt.NDArray[np.bool_]] = []
-    for gr in g_rays.tolist():
-        s, e = int(data.ray_offsets[gr]), int(data.ray_offsets[gr + 1])
+    for ci in c_indices.tolist():
+        s, e = int(data.hit_offsets[ci]), int(data.hit_offsets[ci + 1])
         if s == e:
             continue
         hz = data.hit_z[s:e]
         hf = data.hit_face[s:e].astype(np.int64)
         hm = data.hit_meta[s:e]
-        if patch_flags[gr] & 2:
+        if data.flags[ci] & 2:
             vert = hf < face_base
             hz, hf, hm = hz[vert], hf[vert], hm[vert]
         if len(hz) == 0:
             continue
+        gr = int(data.g_rays[ci])
         local_rays.append(np.full(len(hz), gr - base, dtype=np.int64))
         zs.append(hz)
         faces.append(hf)
@@ -3034,16 +3543,17 @@ def _collect_box_flagged_hits(
     return local_rays, zs, faces, steps, walks, inners
 
 
-def _reconstruct_box_sheet_walls(open_gr: npt.NDArray[np.int64], base: int, data: _HostPatchData) -> SheetWalls:
+def _reconstruct_box_sheet_walls(open_ci: npt.NDArray[np.int64], base: int, data: _CompactedPatchData) -> SheetWalls:
     w_r, w_lo, w_hi = [], [], []
-    if data.sh_off is not None and data.sh_cnt is not None and data.sh_lo is not None and data.sh_hi is not None:
-        for gr in open_gr.tolist():
-            c = int(data.sh_cnt[gr])
+    if data.sh_offsets is not None and data.sh_lo is not None and data.sh_hi is not None:
+        for ci in open_ci.tolist():
+            ss, se = int(data.sh_offsets[ci]), int(data.sh_offsets[ci + 1])
+            c = se - ss
             if c > 0:
-                ss = int(data.sh_off[gr])
+                gr = int(data.g_rays[ci])
                 w_r.append(np.full(c, gr - base, np.int64))
-                w_lo.append(data.sh_lo[ss : ss + c])
-                w_hi.append(data.sh_hi[ss : ss + c])
+                w_lo.append(data.sh_lo[ss:se])
+                w_hi.append(data.sh_hi[ss:se])
     if w_r:
         return SheetWalls(
             np.concatenate(w_r),
@@ -3058,7 +3568,7 @@ def _reconstruct_box_sheet_walls(open_gr: npt.NDArray[np.int64], base: int, data
 def _reconstruct_opening_hits(
     bc: _BatchCtx,
     b: int,
-    open_gr: npt.NDArray[np.int64],
+    open_ci: npt.NDArray[np.int64],
     collected: tuple[
         list[npt.NDArray[np.int64]],
         list[npt.NDArray[np.float64]],
@@ -3067,7 +3577,7 @@ def _reconstruct_opening_hits(
         list[npt.NDArray[np.bool_]],
         list[npt.NDArray[np.bool_]],
     ],
-    data: _HostPatchData,
+    data: _CompactedPatchData,
 ) -> tuple[
     npt.NDArray[np.int64],
     npt.NDArray[np.int64],
@@ -3101,7 +3611,7 @@ def _reconstruct_opening_hits(
     in_steps: list[npt.NDArray[np.int64]] = []
     for k in (0, 1):
         bit = 1 << k
-        ok_gr = [gr for gr in open_gr.tolist() if (data.inside[gr] & bit) and data.entered[gr] <= k]
+        ok_gr = [int(data.g_rays[ci]) for ci in open_ci.tolist() if (data.inside[ci] & bit) and data.entered[ci] <= k]
         if ok_gr:
             in_rays.append(np.array([gr - base for gr in ok_gr], np.int64))
             in_heights.append(np.full(len(ok_gr), top + (2 - k) * 2 * _WALL_EDGE, np.float64))
@@ -3111,7 +3621,7 @@ def _reconstruct_opening_hits(
         np.add.at(started, np.concatenate(in_rays), 1)
     cuts = _open_undersides(_begun(base_fh, in_rays, in_heights, in_steps), bc.triangles, bc.cell)
 
-    walls = _reconstruct_box_sheet_walls(open_gr, base, data)
+    walls = _reconstruct_box_sheet_walls(open_ci, base, data)
     empty_i, empty_f = np.zeros(0, np.int64), np.zeros(0, np.float64)
     extra_r: list[npt.NDArray[np.int64]] = [*in_rays, cuts[0]]
     extra_z: list[npt.NDArray[np.float64]] = [*in_heights, cuts[1]]
@@ -3142,7 +3652,56 @@ def _reconstruct_opening_hits(
     )
 
 
-def _download_patch_data(bc: _BatchCtx, buffers: dict[str, DeviceBuffer | None]) -> _HostPatchData:
+def _gather_compacted_sheets(
+    bc: _BatchCtx,
+    patch_count: int,
+    d_g_rays: DeviceBuffer,
+    d_c_sh_counts: DeviceBuffer,
+    buffers: dict[str, DeviceBuffer | None],
+) -> tuple[npt.NDArray[np.int32] | None, npt.NDArray[np.float64] | None, npt.NDArray[np.float64] | None]:
+    d_sh_off = buffers["sh_ray_offsets"]
+    d_sh_cnt = buffers["sh_joined_counts"]
+    d_sh_lo = buffers["sh_low"]
+    d_sh_hi = buffers["sh_high"]
+    if d_sh_off is None or d_sh_cnt is None or d_sh_lo is None or d_sh_hi is None:
+        return None, None, None
+    rt, ctx_id = bc.rt, bc.ctx_id
+    d_c_sh_offsets, total_flagged_sh = _exclusive_scan_i32(rt, ctx_id, d_c_sh_counts, patch_count)
+    c_sh_offsets = rt.dtoh(ctx_id, d_c_sh_offsets, (patch_count + 1,), np.int32)
+    if total_flagged_sh <= 0:
+        return c_sh_offsets, None, None
+    d_c_sh_lo = rt.alloc(total_flagged_sh * 8, ctx_id=ctx_id)
+    d_c_sh_hi = rt.alloc(total_flagged_sh * 8, ctx_id=ctx_id)
+    grid_flagged = (patch_count + _BLOCK_SIZE - 1) // _BLOCK_SIZE
+    rt.launch(
+        ctx_id,
+        "gather_flagged_sheets_kernel",
+        grid_flagged,
+        _BLOCK_SIZE,
+        d_g_rays,
+        d_sh_off,
+        d_sh_cnt,
+        d_sh_lo,
+        d_sh_hi,
+        d_c_sh_offsets,
+        d_c_sh_lo,
+        d_c_sh_hi,
+        patch_count,
+    )
+    return (
+        c_sh_offsets,
+        rt.dtoh(ctx_id, d_c_sh_lo, (total_flagged_sh,), np.float64),
+        rt.dtoh(ctx_id, d_c_sh_hi, (total_flagged_sh,), np.float64),
+    )
+
+
+def _download_compacted_patch_data(
+    bc: _BatchCtx,
+    patch_count: int,
+    d_patch_flags: DeviceBuffer,
+    buffers: dict[str, DeviceBuffer | None],
+) -> tuple[DeviceBuffer, _CompactedPatchData]:
+    """Compact only the `patch_count` flagged rays on GPU and download their tiny hit/sheet slices."""
     rt, ctx_id, tc = bc.rt, bc.ctx_id, bc.total_cells
     d_ray_offsets = buffers["ray_offsets"]
     d_is_full = buffers["is_full"]
@@ -3152,65 +3711,112 @@ def _download_patch_data(bc: _BatchCtx, buffers: dict[str, DeviceBuffer | None])
     assert d_is_full is not None
     assert d_inside is not None
     assert d_entered is not None
-    ray_offsets_h = rt.dtoh(ctx_id, d_ray_offsets, (tc + 1,), np.int32)
-    total_hits = int(ray_offsets_h[-1])
-    d_hit_z, d_hit_face, d_hit_meta = buffers["hit_z"], buffers["hit_face"], buffers["hit_meta"]
-    d_sh_off, d_sh_cnt = buffers["sh_ray_offsets"], buffers["sh_joined_counts"]
-    d_sh_lo, d_sh_hi = buffers["sh_low"], buffers["sh_high"]
-    sh_off_h = rt.dtoh(ctx_id, d_sh_off, (tc + 1,), np.int32) if d_sh_off is not None else None
-    total_sh = int(sh_off_h[-1]) if sh_off_h is not None else 0
-    return _HostPatchData(
-        ray_offsets=ray_offsets_h,
-        is_full=rt.dtoh(ctx_id, d_is_full, (tc,), np.uint8),
-        inside=rt.dtoh(ctx_id, d_inside, (tc,), np.uint8),
-        entered=rt.dtoh(ctx_id, d_entered, (tc,), np.int32),
-        hit_z=(
-            rt.dtoh(ctx_id, d_hit_z, (total_hits,), np.float64) if (total_hits and d_hit_z) else np.zeros(0, np.float64)
-        ),
-        hit_face=(
-            rt.dtoh(ctx_id, d_hit_face, (total_hits,), np.int32)
-            if (total_hits and d_hit_face)
-            else np.zeros(0, np.int32)
-        ),
-        hit_meta=(
-            rt.dtoh(ctx_id, d_hit_meta, (total_hits,), np.uint8)
-            if (total_hits and d_hit_meta)
-            else np.zeros(0, np.uint8)
-        ),
-        sh_off=sh_off_h,
-        sh_cnt=rt.dtoh(ctx_id, d_sh_cnt, (tc,), np.int32) if d_sh_cnt is not None else None,
-        sh_lo=rt.dtoh(ctx_id, d_sh_lo, (total_sh,), np.float64) if (total_sh and d_sh_lo is not None) else None,
-        sh_hi=rt.dtoh(ctx_id, d_sh_hi, (total_sh,), np.float64) if (total_sh and d_sh_hi is not None) else None,
+
+    d_cursor = rt.alloc(4, ctx_id=ctx_id)
+    rt.zero(ctx_id, d_cursor)
+    d_g_rays = rt.alloc(patch_count * 4, ctx_id=ctx_id)
+    d_flags = rt.alloc(patch_count, ctx_id=ctx_id)
+    d_c_is_full = rt.alloc(patch_count, ctx_id=ctx_id)
+    d_c_inside = rt.alloc(patch_count, ctx_id=ctx_id)
+    d_c_entered = rt.alloc(patch_count * 4, ctx_id=ctx_id)
+    d_c_hit_counts = rt.alloc(patch_count * 4, ctx_id=ctx_id)
+    d_c_sh_counts = rt.alloc(patch_count * 4, ctx_id=ctx_id)
+
+    grid_cells = (tc + _BLOCK_SIZE - 1) // _BLOCK_SIZE
+    rt.launch(
+        ctx_id,
+        "compact_flagged_rays_kernel",
+        grid_cells,
+        _BLOCK_SIZE,
+        d_patch_flags,
+        d_ray_offsets,
+        buffers["sh_joined_counts"],
+        d_is_full,
+        d_inside,
+        d_entered,
+        d_cursor,
+        d_g_rays,
+        d_flags,
+        d_c_is_full,
+        d_c_inside,
+        d_c_entered,
+        d_c_hit_counts,
+        d_c_sh_counts,
+        tc,
     )
 
+    d_c_hit_offsets, total_flagged_hits = _exclusive_scan_i32(rt, ctx_id, d_c_hit_counts, patch_count)
+    grid_flagged = (patch_count + _BLOCK_SIZE - 1) // _BLOCK_SIZE
+    d_hit_z, d_hit_face, d_hit_meta = buffers["hit_z"], buffers["hit_face"], buffers["hit_meta"]
+    if total_flagged_hits > 0 and d_hit_z is not None and d_hit_face is not None and d_hit_meta is not None:
+        d_c_hit_z = rt.alloc(total_flagged_hits * 8, ctx_id=ctx_id)
+        d_c_hit_face = rt.alloc(total_flagged_hits * 4, ctx_id=ctx_id)
+        d_c_hit_meta = rt.alloc(total_flagged_hits, ctx_id=ctx_id)
+        rt.launch(
+            ctx_id,
+            "gather_flagged_hits_kernel",
+            grid_flagged,
+            _BLOCK_SIZE,
+            d_g_rays,
+            d_ray_offsets,
+            d_hit_z,
+            d_hit_face,
+            d_hit_meta,
+            d_c_hit_offsets,
+            d_c_hit_z,
+            d_c_hit_face,
+            d_c_hit_meta,
+            patch_count,
+        )
+        c_hit_z = rt.dtoh(ctx_id, d_c_hit_z, (total_flagged_hits,), np.float64)
+        c_hit_face = rt.dtoh(ctx_id, d_c_hit_face, (total_flagged_hits,), np.int32)
+        c_hit_meta = rt.dtoh(ctx_id, d_c_hit_meta, (total_flagged_hits,), np.uint8)
+    else:
+        c_hit_z = np.zeros(0, np.float64)
+        c_hit_face = np.zeros(0, np.int32)
+        c_hit_meta = np.zeros(0, np.uint8)
 
-def _patch_special_rays_host(
+    c_sh_offsets, c_sh_lo, c_sh_hi = _gather_compacted_sheets(bc, patch_count, d_g_rays, d_c_sh_counts, buffers)
+    data = _CompactedPatchData(
+        g_rays=rt.dtoh(ctx_id, d_g_rays, (patch_count,), np.int32),
+        flags=rt.dtoh(ctx_id, d_flags, (patch_count,), np.uint8),
+        is_full=rt.dtoh(ctx_id, d_c_is_full, (patch_count,), np.uint8),
+        inside=rt.dtoh(ctx_id, d_c_inside, (patch_count,), np.uint8),
+        entered=rt.dtoh(ctx_id, d_c_entered, (patch_count,), np.int32),
+        hit_offsets=rt.dtoh(ctx_id, d_c_hit_offsets, (patch_count + 1,), np.int32),
+        hit_z=c_hit_z,
+        hit_face=c_hit_face,
+        hit_meta=c_hit_meta,
+        sh_offsets=c_sh_offsets,
+        sh_lo=c_sh_lo,
+        sh_hi=c_sh_hi,
+    )
+    return d_g_rays, data
+
+
+def _compute_patched_layers_host(
     bc: _BatchCtx,
-    patch_flags: npt.NDArray[np.uint8],
-    buffers: dict[str, DeviceBuffer | None],
-    d_floors: DeviceBuffer,
-    d_free: DeviceBuffer,
-) -> None:
-    """Resolve the rare (<1%) rays flagged for `found > LAYERS` overflow or `mesh.openings` on host."""
-    flagged = np.flatnonzero(patch_flags != 0)
-    if len(flagged) == 0:
-        return
-    rt, ctx_id, tc = bc.rt, bc.ctx_id, bc.total_cells
-    data = _download_patch_data(bc, buffers)
+    data: _CompactedPatchData,
+) -> tuple[npt.NDArray[np.float32], npt.NDArray[np.float32]]:
+    """Compute patched `(floors, free)` rows on host for ONLY the compacted flagged rays."""
+    n_flagged = len(data.g_rays)
+    patched_floors = np.full((n_flagged, LAYERS), -np.inf, np.float32)
+    patched_free = np.zeros((n_flagged, LAYERS), np.float32)
+    if n_flagged == 0:
+        return patched_floors, patched_free
 
-    floors_h = rt.dtoh(ctx_id, d_floors, (tc, LAYERS), np.float32)
-    free_h = rt.dtoh(ctx_id, d_free, (tc, LAYERS), np.float32)
-    box_ids = np.searchsorted(bc.cell_offsets, flagged, side="right") - 1
+    g_rays_i64 = data.g_rays.astype(np.int64)
+    box_ids = np.searchsorted(bc.cell_offsets, g_rays_i64, side="right") - 1
     walked = None if bc.triangles.mesh is None else bc.triangles.mesh.walked
 
     for b in np.unique(box_ids).tolist():
-        g_rays = flagged[box_ids == b]
+        c_idx = np.flatnonzero(box_ids == b)
         base, nx, ny = int(bc.cell_offsets[b]), int(bc.nxs[b]), int(bc.nys[b])
-        collected = _collect_box_flagged_hits(g_rays, base, patch_flags, bc.cache.n_nw, data)
-        has_open = bool(np.any(patch_flags[g_rays] & 2))
+        collected = _collect_box_flagged_hits(c_idx, base, bc.cache.n_nw, data)
+        has_open = bool(np.any(data.flags[c_idx] & 2))
         if has_open and bc.triangles.mesh is not None and bc.triangles.mesh.openings is not None:
-            open_gr = g_rays[(patch_flags[g_rays] & 2) != 0]
-            all_r, all_f, all_z, all_c, all_w, all_in = _reconstruct_opening_hits(bc, b, open_gr, collected, data)
+            open_ci = c_idx[(data.flags[c_idx] & 2) != 0]
+            all_r, all_f, all_z, all_c, all_w, all_in = _reconstruct_opening_hits(bc, b, open_ci, collected, data)
         else:
             if not collected[0]:
                 continue
@@ -3248,15 +3854,47 @@ def _patch_special_rays_host(
                 from_area=lambda ray, floor, _fh=fh: _area_distance(_fh, ray, floor),
             )
         fl_flat, fr_flat = fl_box.reshape(-1, LAYERS), fr_box.reshape(-1, LAYERS)
-        for gr in g_rays.tolist():
-            lr = gr - base
-            floors_h[gr] = fl_flat[lr]
-            free_h[gr] = fr_flat[lr]
-            if data.is_full[gr] and not np.isfinite(floors_h[gr]).any():
-                floors_h[gr, 0] = np.inf
+        for ci in c_idx.tolist():
+            lr = int(data.g_rays[ci]) - base
+            patched_floors[ci] = fl_flat[lr]
+            patched_free[ci] = fr_flat[lr]
+            if data.is_full[ci] and not np.isfinite(patched_floors[ci]).any():
+                patched_floors[ci, 0] = np.inf
 
-    rt.htod(ctx_id, d_floors, floors_h)
-    rt.htod(ctx_id, d_free, free_h)
+    return patched_floors, patched_free
+
+
+def _patch_special_rays_host(
+    bc: _BatchCtx,
+    patch_count: int,
+    d_patch_flags: DeviceBuffer,
+    buffers: dict[str, DeviceBuffer | None],
+    *,
+    d_floors: DeviceBuffer,
+    d_free: DeviceBuffer,
+) -> None:
+    """Resolve rare flagged rays (`found > LAYERS` or opening fallback) via compacted gather/scatter."""
+    if patch_count <= 0:
+        return
+    rt, ctx_id = bc.rt, bc.ctx_id
+    d_g_rays, data = _download_compacted_patch_data(bc, patch_count, d_patch_flags, buffers)
+    patched_floors, patched_free = _compute_patched_layers_host(bc, data)
+
+    d_patched_floors = rt.upload(ctx_id, np.ascontiguousarray(patched_floors, dtype=np.float32))
+    d_patched_free = rt.upload(ctx_id, np.ascontiguousarray(patched_free, dtype=np.float32))
+    grid_flagged = (patch_count + _BLOCK_SIZE - 1) // _BLOCK_SIZE
+    rt.launch(
+        ctx_id,
+        "scatter_patched_layers_kernel",
+        grid_flagged,
+        _BLOCK_SIZE,
+        d_g_rays,
+        d_patched_floors,
+        d_patched_free,
+        d_floors,
+        d_free,
+        patch_count,
+    )
     rt.sync(ctx_id)
 
 
@@ -3944,8 +4582,14 @@ def _build_grids_batch_cuda(
         d_hit_face,
         d_hit_meta,
         d_is_full,
-        cache.opening_keys,
-        cache.n_opening_keys,
+        d_sh_joined_counts,
+        cache.n_nw,
+        cache.open_cell_keys,
+        cache.open_cell_offsets,
+        cache.open_low,
+        cache.open_high,
+        cache.open_mask,
+        cache.n_open_cells,
         bc.d_origins,
         bc.d_nys,
         bc.d_cell_offsets,
@@ -3958,11 +4602,12 @@ def _build_grids_batch_cuda(
         d_patch_count,
         total_cells,
     )
-    if int(rt.dtoh(ctx_id, d_patch_count, (1,), np.int32)[0]) > 0:
-        patch_flags_h = rt.dtoh(ctx_id, d_patch_flags, (total_cells,), np.uint8)
+    patch_count = int(rt.dtoh(ctx_id, d_patch_count, (1,), np.int32)[0])
+    if patch_count > 0:
         _patch_special_rays_host(
             bc,
-            patch_flags_h,
+            patch_count,
+            d_patch_flags,
             {
                 "ray_offsets": d_ray_offsets,
                 "hit_z": d_hit_z,
@@ -3976,8 +4621,8 @@ def _build_grids_batch_cuda(
                 "sh_low": d_sh_low,
                 "sh_high": d_sh_high,
             },
-            d_floors,
-            d_free,
+            d_floors=d_floors,
+            d_free=d_free,
         )
 
     _run_thin_walls_stage(bc, d_floors, d_free)
