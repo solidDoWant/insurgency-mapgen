@@ -83,13 +83,22 @@ def _stuck_wall_per_agent(
     next_state: SimState,
     move_xy: jax.Array,
     tables: SimStaticTables | None,
+    *,
+    agent_slice: tuple[int, int] | None = None,
 ) -> jax.Array:
-    """Return ``float32[B, A]`` indicator (1.0/0.0) for alive agents wedged into walls outside the objective."""
-    both_alive = prev_state.agents.alive & next_state.agents.alive
+    """Return ``float32[B, K]`` indicator (1.0/0.0) for alive agents wedged into walls outside the objective."""
     in_capture_zone, _, _ = _objective_zone_obs_flags(next_state, tables)
-    m = move_xy.astype(jnp.float32)
+    if agent_slice is not None:
+        s0, s1 = agent_slice
+        both_alive = prev_state.agents.alive[:, s0:s1] & next_state.agents.alive[:, s0:s1]
+        in_capture_zone = in_capture_zone[:, s0:s1]
+        m = move_xy[:, s0:s1].astype(jnp.float32)
+        vel_xy = next_state.agents.vel[:, s0:s1, :2].astype(jnp.float32)
+    else:
+        both_alive = prev_state.agents.alive & next_state.agents.alive
+        m = move_xy.astype(jnp.float32)
+        vel_xy = next_state.agents.vel[..., :2].astype(jnp.float32)
     move_mag = jnp.hypot(m[..., 0], m[..., 1])
-    vel_xy = next_state.agents.vel[..., :2].astype(jnp.float32)
     horiz_speed = jnp.hypot(vel_xy[..., 0], vel_xy[..., 1])
     is_stuck = (
         both_alive
@@ -100,17 +109,34 @@ def _stuck_wall_per_agent(
     return is_stuck.astype(jnp.float32)
 
 
-def _rounds_fired_per_agent(prev_state: SimState, next_state: SimState) -> jax.Array:
-    """Count rounds fired per agent ``[B, A]`` on ticks without reload or weapon slot change."""
+def _rounds_fired_per_agent(
+    prev_state: SimState,
+    next_state: SimState,
+    *,
+    agent_slice: tuple[int, int] | None = None,
+) -> jax.Array:
+    """Count rounds fired per agent ``[B, K]`` on ticks without reload or weapon slot change."""
     prev_w = prev_state.agents.weapon
     next_w = next_state.agents.weapon
-    both_alive = prev_state.agents.alive & next_state.agents.alive
-    same_slot = prev_w.slot == next_w.slot
-    no_reload = (prev_w.reload_kind == jnp.int8(RELOAD_NONE)) & (next_w.reload_kind == jnp.int8(RELOAD_NONE))
-    clip_delta = jnp.maximum(
-        prev_w.ammo_in_clip.astype(jnp.int32) - next_w.ammo_in_clip.astype(jnp.int32),
-        jnp.int32(0),
-    )
+    if agent_slice is not None:
+        s0, s1 = agent_slice
+        both_alive = prev_state.agents.alive[:, s0:s1] & next_state.agents.alive[:, s0:s1]
+        same_slot = prev_w.slot[:, s0:s1] == next_w.slot[:, s0:s1]
+        no_reload = (prev_w.reload_kind[:, s0:s1] == jnp.int8(RELOAD_NONE)) & (
+            next_w.reload_kind[:, s0:s1] == jnp.int8(RELOAD_NONE)
+        )
+        clip_delta = jnp.maximum(
+            prev_w.ammo_in_clip[:, s0:s1].astype(jnp.int32) - next_w.ammo_in_clip[:, s0:s1].astype(jnp.int32),
+            jnp.int32(0),
+        )
+    else:
+        both_alive = prev_state.agents.alive & next_state.agents.alive
+        same_slot = prev_w.slot == next_w.slot
+        no_reload = (prev_w.reload_kind == jnp.int8(RELOAD_NONE)) & (next_w.reload_kind == jnp.int8(RELOAD_NONE))
+        clip_delta = jnp.maximum(
+            prev_w.ammo_in_clip.astype(jnp.int32) - next_w.ammo_in_clip.astype(jnp.int32),
+            jnp.int32(0),
+        )
     return jnp.where(both_alive & same_slot & no_reload, clip_delta, jnp.int32(0)).astype(jnp.float32)
 
 
@@ -118,15 +144,20 @@ def _objective_nav_progress_per_agent(
     prev_state: SimState,
     next_state: SimState,
     tables: SimStaticTables,
+    *,
+    agent_slice: tuple[int, int] | None = None,
 ) -> jax.Array:
-    """Potential-based nav-graph distance reduction ``prev_walk_dist - next_walk_dist`` ``[B, A]``."""
+    """Potential-based nav-graph distance reduction ``prev_walk_dist - next_walk_dist`` ``[B, K]``."""
+    batch_size = int(prev_state.agents.alive.shape[0])
+    out_shape = (
+        (batch_size, agent_slice[1] - agent_slice[0]) if agent_slice is not None else prev_state.agents.alive.shape
+    )
     zones = tables.objective_zones
     if zones is None:
-        return jnp.zeros(prev_state.agents.alive.shape, dtype=jnp.float32)
+        return jnp.zeros(out_shape, dtype=jnp.float32)
     area_cap = int(tables.area_centers.shape[-2])
     if area_cap == 0:
-        return jnp.zeros(prev_state.agents.alive.shape, dtype=jnp.float32)
-    batch_size = int(prev_state.agents.alive.shape[0])
+        return jnp.zeros(out_shape, dtype=jnp.float32)
     b_idx = jnp.arange(batch_size, dtype=jnp.int32)
 
     def _compute_fallback_obj_area(_: None) -> jax.Array:
@@ -165,13 +196,19 @@ def _objective_nav_progress_per_agent(
     else:
         obj_area = _compute_fallback_obj_area(None)
 
-    prev_area = prev_state.agents.area_idx.astype(jnp.int32)
-    next_area = next_state.agents.area_idx.astype(jnp.int32)
+    if agent_slice is not None:
+        s0, s1 = agent_slice
+        prev_area = prev_state.agents.area_idx[:, s0:s1].astype(jnp.int32)
+        next_area = next_state.agents.area_idx[:, s0:s1].astype(jnp.int32)
+        both_alive = prev_state.agents.alive[:, s0:s1] & next_state.agents.alive[:, s0:s1]
+    else:
+        prev_area = prev_state.agents.area_idx.astype(jnp.int32)
+        next_area = next_state.agents.area_idx.astype(jnp.int32)
+        both_alive = prev_state.agents.alive & next_state.agents.alive
     prev_d = lookup_walk_dist(tables, prev_area, obj_area[:, None], b_idx=b_idx[:, None])
     next_d = lookup_walk_dist(tables, next_area, obj_area[:, None], b_idx=b_idx[:, None])
 
     same_stage = (prev_state.objectives.stage == next_state.objectives.stage)[:, None]
-    both_alive = prev_state.agents.alive & next_state.agents.alive
     valid = (
         both_alive
         & same_stage
@@ -336,6 +373,14 @@ def compute_dense_step_shaping(
     return (active_lane * shaped).astype(jnp.float32)
 
 
+def _slice_agent_axis(arr: jax.Array, agent_slice: tuple[int, int] | None) -> jax.Array:
+    """Slice axis 1 of ``arr`` to ``agent_slice`` when provided."""
+    if agent_slice is None:
+        return arr
+    s0, s1 = agent_slice
+    return arr[:, s0:s1]
+
+
 def compute_dense_step_shaping_per_agent(
     prev_state: SimState,
     next_state: SimState,
@@ -346,21 +391,35 @@ def compute_dense_step_shaping_per_agent(
     tables: SimStaticTables | None = None,
     max_ticks: int | None = None,
     move_xy: jax.Array | None = None,
+    agent_slice: tuple[int, int] | None = None,
 ) -> jax.Array:
-    """Compute branchless float32 per-agent combat and shared objective shaping ``[B, A]``."""
+    """Compute branchless float32 per-agent combat and shared objective shaping ``[B, K]``."""
     was_terminal = prev_state.objectives.outcome != jnp.int8(OUTCOME_ONGOING)
     active_lane = (~was_terminal).astype(jnp.float32)[:, None]
 
-    dmg = step_info["damage_dealt"].astype(jnp.float32)
-    kills = step_info["kills"].astype(jnp.float32)
-    deaths = step_info["deaths"].astype(jnp.float32)
+    dmg = _slice_agent_axis(step_info["damage_dealt"], agent_slice).astype(jnp.float32)
+    kills = _slice_agent_axis(step_info["kills"], agent_slice).astype(jnp.float32)
+    deaths = _slice_agent_axis(step_info["deaths"], agent_slice).astype(jnp.float32)
     raw_team_dmg = step_info.get("team_damage")
     raw_team_kills = step_info.get("team_kills")
-    team_dmg = raw_team_dmg.astype(jnp.float32) if raw_team_dmg is not None else jnp.zeros_like(dmg)
-    team_kills = raw_team_kills.astype(jnp.float32) if raw_team_kills is not None else jnp.zeros_like(kills)
+    team_dmg = (
+        _slice_agent_axis(raw_team_dmg, agent_slice).astype(jnp.float32)
+        if raw_team_dmg is not None
+        else jnp.zeros_like(dmg)
+    )
+    team_kills = (
+        _slice_agent_axis(raw_team_kills, agent_slice).astype(jnp.float32)
+        if raw_team_kills is not None
+        else jnp.zeros_like(kills)
+    )
+    prev_team = _slice_agent_axis(prev_state.agents.team, agent_slice)
+    active_agent = (
+        _slice_agent_axis(prev_state.agents.active_mask, agent_slice)
+        & _slice_agent_axis(prev_state.agents.alive, agent_slice)
+    ).astype(jnp.float32)
 
-    is_att = prev_state.agents.team == jnp.int8(attacking_team)
-    is_def = (prev_state.agents.team != jnp.int8(attacking_team)) & (prev_state.agents.team != jnp.int8(TEAM_NONE))
+    is_att = prev_team == jnp.int8(attacking_team)
+    is_def = (prev_team != jnp.int8(attacking_team)) & (prev_team != jnp.int8(TEAM_NONE))
     team_sign = jnp.where(is_att, jnp.float32(1.0), jnp.where(is_def, jnp.float32(-1.0), jnp.float32(0.0)))
 
     stage_cap = step_info["stage_captured"].astype(jnp.bool_)[:, None]
@@ -388,7 +447,11 @@ def compute_dense_step_shaping_per_agent(
             scale_f = jnp.asarray(dyn_nav_scale, dtype=jnp.float32)
 
             def _compute_dyn_nav_per_agent(_: None) -> jax.Array:
-                nav_delta = _objective_nav_progress_per_agent(prev_state, next_state, tables)
+                nav_delta = (
+                    _objective_nav_progress_per_agent(prev_state, next_state, tables, agent_slice=agent_slice)
+                    if agent_slice is not None
+                    else _objective_nav_progress_per_agent(prev_state, next_state, tables)
+                )
                 return jnp.where(
                     scale_f > jnp.float32(0.0),
                     scale_f * jnp.where(is_att, nav_delta, jnp.float32(0.0)),
@@ -402,7 +465,11 @@ def compute_dense_step_shaping_per_agent(
                 operand=None,
             )
         elif shaping.nav_progress_scale > 0.0:
-            nav_delta = _objective_nav_progress_per_agent(prev_state, next_state, tables)
+            nav_delta = (
+                _objective_nav_progress_per_agent(prev_state, next_state, tables, agent_slice=agent_slice)
+                if agent_slice is not None
+                else _objective_nav_progress_per_agent(prev_state, next_state, tables)
+            )
             nav_rew = jnp.float32(shaping.nav_progress_scale) * jnp.where(is_att, nav_delta, jnp.float32(0.0))
 
     time_bonus = jnp.zeros_like(dmg)
@@ -416,12 +483,14 @@ def compute_dense_step_shaping_per_agent(
 
     ammo_cost = jnp.zeros_like(dmg)
     if shaping.ammo_round_cost > 0.0:
-        ammo_cost = jnp.float32(shaping.ammo_round_cost) * _rounds_fired_per_agent(prev_state, next_state)
+        ammo_cost = jnp.float32(shaping.ammo_round_cost) * _rounds_fired_per_agent(
+            prev_state, next_state, agent_slice=agent_slice
+        )
 
     stuck_cost = jnp.zeros_like(dmg)
     if shaping.stuck_wall_cost > 0.0 and move_xy is not None:
         stuck_cost = jnp.float32(shaping.stuck_wall_cost) * _stuck_wall_per_agent(
-            prev_state, next_state, move_xy, tables
+            prev_state, next_state, move_xy, tables, agent_slice=agent_slice
         )
 
     shaped = (
@@ -438,5 +507,4 @@ def compute_dense_step_shaping_per_agent(
         - ammo_cost
         - stuck_cost
     )
-    active_agent = (prev_state.agents.active_mask & prev_state.agents.alive).astype(jnp.float32)
     return (active_lane * active_agent * shaped).astype(jnp.float32)

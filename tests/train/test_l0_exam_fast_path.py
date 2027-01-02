@@ -7,7 +7,7 @@ Covers:
    and ``evaluate_l0_obedience_exam_entry`` / ``evaluate_l0_obedience_exam``.
 3. ``train_l0.run_training`` 2-agent combat exam sizing, pre-staged exam spec reuse, and
    in-memory ``LoadedCorePolicy`` construction from ``carried_state`` without disk weight reloads.
-4. ``_EXAM_WHILE_CHUNK_SIZE == 32``.
+4. ``_EXAM_WHILE_CHUNK_SIZE == 128``.
 """
 
 from __future__ import annotations
@@ -133,9 +133,9 @@ def _dummy_obedience_batch_out(episodes: int = 2) -> exams_l0_mod._L0ObedienceBa
     )
 
 
-def test_exam_while_chunk_size_is_32() -> None:
-    """``_EXAM_WHILE_CHUNK_SIZE`` is raised to 32 to reduce device-to-host loop syncs."""
-    assert exams_eval_mod._EXAM_WHILE_CHUNK_SIZE == 32
+def test_exam_while_chunk_size_is_128() -> None:
+    """``_EXAM_WHILE_CHUNK_SIZE`` is raised to 128 to reduce device-to-host loop syncs."""
+    assert exams_eval_mod._EXAM_WHILE_CHUNK_SIZE == 128
 
 
 def test_stage_map_spec_for_device_reuses_already_staged_spec_and_2agent_view(

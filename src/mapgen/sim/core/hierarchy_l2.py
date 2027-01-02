@@ -692,11 +692,11 @@ def _eval_commander_l1_on_ctrl(
     obs_full_ctrl = build_obs_agents(
         st, ctx.config, start_agent=s0, stop_agent=s1, max_ticks=ctx.resolved_max_ticks, tables=params
     )
-    l2_order_ctrl = project_l2_order_obs(orders, st.agents)[:, s0:s1, :]
+    l2_order_ctrl = project_l2_order_obs(orders, st.agents, agent_slice=(s0, s1))
     l1_mask_ctrl = (
-        l1_utility_action_mask(st.agents, st.pickups, st.world)[:, s0:s1, :]
+        l1_utility_action_mask(st.agents, st.pickups, st.world, agent_slice=(s0, s1))
         if is_l1_act
-        else ordnance_action_mask(st.agents, st.pickups, st.world)[:, s0:s1, :]
+        else ordnance_action_mask(st.agents, st.pickups, st.world, agent_slice=(s0, s1))
     )
     cand_l1_ctrl, cand_h_ctrl = eval_frozen_policy_per_agent(
         lower_policy,
@@ -726,7 +726,7 @@ def _decode_commander_l0_ctrl(
     s1: int,
 ) -> tuple[SimAction, jax.Array]:
     """Evaluate frozen L0 on controlled slots ``[s0, s1)`` and decode into a full-team ``SimAction``."""
-    l1_dir_obs_ctrl = project_l1_directive_obs(directive, carry.state.agents)[:, s0:s1, :]
+    l1_dir_obs_ctrl = project_l1_directive_obs(directive, carry.state.agents, agent_slice=(s0, s1))
     l0_flat_ctrl, next_l0_h_ctrl = eval_frozen_policy_per_agent(
         l0_policy,
         obs_l0_ctrl,
@@ -865,7 +865,9 @@ def _commander_tick_ctrl_action(
 
     s0 = ctx.ctrl_start
     s1 = ctx.ctrl_stop if ctx.ctrl_stop > ctx.ctrl_start else ctx.num_agents
-    ord_mask_ctrl = ordnance_action_mask(carry.state.agents, carry.state.pickups, carry.state.world)[:, s0:s1, :]
+    ord_mask_ctrl = ordnance_action_mask(
+        carry.state.agents, carry.state.pickups, carry.state.world, agent_slice=(s0, s1)
+    )
 
     if ctx.lower_policy is not None:
         lower_policy = ctx.lower_policy
@@ -1275,7 +1277,7 @@ def make_level2_commander_env(
                 params,
                 inner_tick_idx=tick_inputs[1] if decision_stride >= ctx.lower_stride else None,
             )
-            if npc_policy is None:
+            if npc_policy is None and ctx.lower_policy is None and ctx.l0_policy is None:
                 idle_mask = jnp.zeros((resolved_batch, num_agents), dtype=jnp.bool_)
                 zero_act = decode_flat_action(
                     jnp.zeros((resolved_batch, FLAT_ACTION_DIM), dtype=jnp.float32),
@@ -1286,36 +1288,22 @@ def make_level2_commander_env(
                 )
                 if carry.state.gear is None:
                     zero_act = zero_act._replace(gear_toggles=None)
-                masked_ctrl = _merge_controlled_action(
+                ctrl_action = _merge_controlled_action(
                     ctrl_action, zero_act, num_agents, controlled_agent, controlled_mask=active_mask
                 )
-                step_key, tick_action = _resolve_tick_action(
-                    k_tick,
-                    carry.state,
-                    masked_ctrl,
-                    params,
-                    config=config,
-                    active_rules=active_rules,
-                    num_agents=num_agents,
-                    controlled_agent=controlled_agent,
-                    controlled_mask=active_mask,
-                    npc_policy=None,
-                    throw_policy=throw_policy,
-                )
-            else:
-                step_key, tick_action = _resolve_tick_action(
-                    k_tick,
-                    carry.state,
-                    ctrl_action,
-                    params,
-                    config=config,
-                    active_rules=active_rules,
-                    num_agents=num_agents,
-                    controlled_agent=controlled_agent,
-                    controlled_mask=active_mask,
-                    npc_policy=npc_policy,
-                    throw_policy=throw_policy,
-                )
+            step_key, tick_action = _resolve_tick_action(
+                k_tick,
+                carry.state,
+                ctrl_action,
+                params,
+                config=config,
+                active_rules=active_rules,
+                num_agents=num_agents,
+                controlled_agent=controlled_agent,
+                controlled_mask=active_mask,
+                npc_policy=npc_policy,
+                throw_policy=throw_policy,
+            )
             stepped_state, out = sim_step(
                 step_key,
                 carry.state,

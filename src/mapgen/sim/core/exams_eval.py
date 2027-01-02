@@ -467,6 +467,28 @@ def _resolve_exam_ordered_utility(
     return None, None
 
 
+def _prepare_eval_params(
+    params: ActorCriticParams,
+    *,
+    use_bf16: bool | None = None,
+) -> ActorCriticParams:
+    """Stop-gradient and optionally pre-cast frozen policy params to BF16 once outside ``while_loop``."""
+    bf16 = (jax.default_backend() != "cpu") if use_bf16 is None else bool(use_bf16)
+    p = jax.lax.stop_gradient(params)
+    if bf16 and p.enc_w1.dtype != jnp.bfloat16:
+        return cast_params_for_bf16_forward(p)
+    return p
+
+
+def _prepare_eval_params_opt(
+    params: ActorCriticParams | None,
+    *,
+    use_bf16: bool | None = None,
+) -> ActorCriticParams | None:
+    """Optional variant of :func:`_prepare_eval_params`."""
+    return None if params is None else _prepare_eval_params(params, use_bf16=use_bf16)
+
+
 def _eval_policy_step(
     params: ActorCriticParams,
     obs_norm: RunningStats,
@@ -506,7 +528,7 @@ def _eval_policy_step(
         enemy_set_start=p_meta.enemy_set_start,
     )
     if bf16:
-        fwd_params = cast_params_for_bf16_forward(p)
+        fwd_params = p if p.enc_w1.dtype == jnp.bfloat16 else cast_params_for_bf16_forward(p)
         enc_in = cast_bf16(normed)
         h_in = hidden_b.astype(jnp.bfloat16)
     else:
@@ -651,7 +673,7 @@ _BASELINE_KIND_MAP: Final[dict[str, int]] = {
     "random": _BASELINE_RANDOM,
     "idle": _BASELINE_IDLE,
 }
-_EXAM_WHILE_CHUNK_SIZE: Final[int] = 32
+_EXAM_WHILE_CHUNK_SIZE: Final[int] = 128
 
 
 def _chunked_while_loop[CarryT](
@@ -659,14 +681,18 @@ def _chunked_while_loop[CarryT](
     body: Callable[[jax.Array, CarryT], CarryT],
     init_carry: CarryT,
     *,
-    max_ticks: jax.Array,
+    max_ticks: jax.Array | int,
     chunk_size: int = _EXAM_WHILE_CHUNK_SIZE,
+    exact_chunk_multiple: bool = False,
 ) -> CarryT:
     """Run ``body(t, carry)`` until ``t >= max_ticks`` or ``~has_ongoing(carry)``, checking every ``chunk_size`` ticks.
 
     Traces ``body`` exactly once inside a single ``jax.lax.while_loop`` whose inner body runs a
-    fixed-length ``jax.lax.fori_loop(0, chunk_size, ...)`` with ``t < max_ticks`` masking so
-    non-multiple ``max_ticks`` remain bit-exact with ``chunk_size == 1`` without duplicating HLO.
+    fixed-length ``jax.lax.fori_loop(0, chunk_size, ...)``. When ``max_ticks`` is known to be an
+    exact multiple of ``chunk_size`` (via ``exact_chunk_multiple=True`` or static Python ``int``),
+    skips per-tick ``jnp.where(t < max_ticks, ...)`` masking over all carry leaves; otherwise
+    masks out-of-bounds tail ticks so non-multiple ``max_ticks`` remain bit-exact with
+    ``chunk_size == 1`` without duplicating HLO.
     """
     if chunk_size <= 1:
 
@@ -682,6 +708,9 @@ def _chunked_while_loop[CarryT](
         return final_carry
 
     chunk_i32 = jnp.int32(chunk_size)
+    skip_in_bounds = exact_chunk_multiple or (
+        isinstance(max_ticks, int) and not isinstance(max_ticks, bool) and (max_ticks % chunk_size == 0)
+    )
 
     def _chunk_cond(loop_state: tuple[jax.Array, CarryT]) -> jax.Array:
         t, carry = loop_state
@@ -690,13 +719,21 @@ def _chunked_while_loop[CarryT](
     def _chunk_step(loop_state: tuple[jax.Array, CarryT]) -> tuple[jax.Array, CarryT]:
         t0, carry0 = loop_state
 
-        def _inner(i: jax.Array, carry: CarryT) -> CarryT:
-            t = t0 + i
-            in_bounds = t < max_ticks
-            cand = body(t, carry)
-            return jax.tree.map(lambda prev, nxt: jnp.where(in_bounds, nxt, prev), carry, cand)
+        if skip_in_bounds:
 
-        next_carry = jax.lax.fori_loop(0, chunk_size, _inner, carry0)
+            def _inner_exact(i: jax.Array, carry: CarryT) -> CarryT:
+                return body(t0 + i, carry)
+
+            next_carry = jax.lax.fori_loop(0, chunk_size, _inner_exact, carry0)
+        else:
+
+            def _inner(i: jax.Array, carry: CarryT) -> CarryT:
+                t = t0 + i
+                in_bounds = t < max_ticks
+                cand = body(t, carry)
+                return jax.tree.map(lambda prev, nxt: jnp.where(in_bounds, nxt, prev), carry, cand)
+
+            next_carry = jax.lax.fori_loop(0, chunk_size, _inner, carry0)
         return t0 + chunk_i32, next_carry
 
     _, final_carry = jax.lax.while_loop(_chunk_cond, _chunk_step, (jnp.int32(0), init_carry))
@@ -1380,6 +1417,7 @@ def _exam_reset_scripted_mask(
         "policy_meta",
         "lower_meta",
         "while_chunk_size",
+        "exact_chunk_multiple",
     ),
 )
 def _eval_exam_rollout_jit(
@@ -1406,8 +1444,11 @@ def _eval_exam_rollout_jit(
     baseline_controlled_agent: jax.Array | None = None,
     baseline_full_team: jax.Array | None = None,
     while_chunk_size: int = _EXAM_WHILE_CHUNK_SIZE,
+    exact_chunk_multiple: bool = False,
 ) -> _ExamBatchOut:
     """Module-level compiled batched exam rollout (zero nested ``jax.jit``)."""
+    policy_params = _prepare_eval_params_opt(policy_params)
+    lower_params = _prepare_eval_params_opt(lower_params)
     eff_ctrl_agent: int | jax.Array = (
         baseline_controlled_agent
         if (mode == "baseline" and baseline_controlled_agent is not None)
@@ -1668,6 +1709,7 @@ def _eval_exam_rollout_jit(
         init_carry,
         max_ticks=max_ticks,
         chunk_size=while_chunk_size,
+        exact_chunk_multiple=exact_chunk_multiple,
     )
     outcome = final_carry.state.objectives.outcome
     is_att = ctrl_team == jnp.int8(rules.attacking_team)
@@ -1779,6 +1821,7 @@ def _dispatch_policy_on_map(
             baseline_kind=jnp.int32(_BASELINE_KIND_MAP[mode]) if is_baseline else None,
             baseline_controlled_agent=jnp.int32(controlled_agent) if is_baseline else None,
             baseline_full_team=jnp.bool_(control_full_team) if is_baseline else None,
+            exact_chunk_multiple=(int(cfg.max_ticks) % _EXAM_WHILE_CHUNK_SIZE == 0),
         )
     finally:
         del staged_spec
@@ -2205,6 +2248,7 @@ def _select_l2_exam_ctrl_action(
         "l1_meta",
         "l0_meta",
         "while_chunk_size",
+        "exact_chunk_multiple",
     ),
 )
 def _eval_l2_exam_rollout_jit(
@@ -2232,8 +2276,14 @@ def _eval_l2_exam_rollout_jit(
     l1_meta: _PolicyStaticMeta | None,
     l0_meta: _PolicyStaticMeta | None,
     while_chunk_size: int = _EXAM_WHILE_CHUNK_SIZE,
+    exact_chunk_multiple: bool = False,
 ) -> _ExamBatchOut:
     """Module-level compiled Level-2 Team Commander hold-out exam rollout (zero nested ``jax.jit``)."""
+    l2_params, l1_params, l0_params = (
+        _prepare_eval_params(l2_params),
+        _prepare_eval_params_opt(l1_params),
+        _prepare_eval_params_opt(l0_params),
+    )
     k_reset, k_def, k_scan = jax.random.split(key, 3)
     num_agents = config.caps.agents
     init_state, _ = sim_reset(
@@ -2481,6 +2531,7 @@ def _eval_l2_exam_rollout_jit(
         init_carry,
         max_ticks=max_ticks,
         chunk_size=while_chunk_size,
+        exact_chunk_multiple=exact_chunk_multiple,
     )
     outcome = final_carry.state.objectives.outcome
     is_att = ctrl_team == jnp.int8(rules.attacking_team)
@@ -2600,6 +2651,7 @@ def _dispatch_l2_commander_on_map(
             l2_meta=l2_meta,
             l1_meta=l1_meta,
             l0_meta=l0_meta,
+            exact_chunk_multiple=(int(cfg.max_ticks) % _EXAM_WHILE_CHUNK_SIZE == 0),
         )
     finally:
         del staged_spec
@@ -3285,6 +3337,7 @@ def _l1_obedience_tick_metrics(
         "l1_meta",
         "l0_meta",
         "while_chunk_size",
+        "exact_chunk_multiple",
     ),
 )
 def _eval_l1_obedience_rollout_jit(
@@ -3307,8 +3360,11 @@ def _eval_l1_obedience_rollout_jit(
     l1_meta: _PolicyStaticMeta,
     l0_meta: _PolicyStaticMeta | None,
     while_chunk_size: int = _EXAM_WHILE_CHUNK_SIZE,
+    exact_chunk_multiple: bool = False,
 ) -> _L1ObedienceBatchOut:
     """Module-level compiled L1 obedience rollout against synthetic L2 ``BotOrder``s (zero nested ``jax.jit``)."""
+    l1_params = _prepare_eval_params(l1_params)
+    l0_params = _prepare_eval_params_opt(l0_params)
     k_reset, k_ord0, k_scan = jax.random.split(key, 3)
     num_agents = config.caps.agents
     obed_agent_idx = jnp.arange(num_agents, dtype=jnp.int32)
@@ -3443,6 +3499,7 @@ def _eval_l1_obedience_rollout_jit(
         init_carry,
         max_ticks=max_ticks,
         chunk_size=while_chunk_size,
+        exact_chunk_multiple=exact_chunk_multiple,
     )
     return _L1ObedienceBatchOut(
         target_angle_hist=final_carry.target_angle_hist,
@@ -3497,6 +3554,7 @@ def _dispatch_l1_obedience_on_map(
             deterministic=resolved_det,
             l1_meta=l1_meta,
             l0_meta=l0_meta,
+            exact_chunk_multiple=(int(resolved_ticks) % _EXAM_WHILE_CHUNK_SIZE == 0),
         )
         return batch_out, resolved_ep
     finally:

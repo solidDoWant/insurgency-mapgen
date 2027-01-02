@@ -160,6 +160,7 @@ class HierarchicalEnvState(NamedTuple):
     last_lower_action: jax.Array  # float32[B, A, D_lower]
     active_directive: L1Directive
     utility_fulfilled: jax.Array | None = None  # bool[B, A]  persisted while L1 repeats same utility_kind
+    cached_l0_obs: jax.Array | None = None  # float32[B, n_att, l0_dim] or [B, l0_dim] reused on stride tick 0
 
 
 class _HierStrideCarry(NamedTuple):
@@ -386,8 +387,24 @@ def _slice_l1_directive_team(directive: L1Directive, n_att: int) -> L1Directive:
     )
 
 
-def project_l1_directive_obs(directive: L1Directive, agents: Any) -> jax.Array:
-    """Re-project a world-anchored :class:`L1Directive` into ``agents`` body frame ``float32[B, A, 14]``."""
+def project_l1_directive_obs(
+    directive: L1Directive,
+    agents: Any,
+    *,
+    agent_slice: tuple[int, int] | None = None,
+) -> jax.Array:
+    """Re-project a world-anchored :class:`L1Directive` into ``agents`` body frame ``float32[B, K, 14]``."""
+    if agent_slice is not None:
+        s0, s1 = agent_slice
+        sliced_dir = L1Directive(
+            has_directive=directive.has_directive[:, s0:s1],
+            target_xy=directive.target_xy[:, s0:s1, :],
+            watch_yaw=directive.watch_yaw[:, s0:s1],
+            urgency=directive.urgency[:, s0:s1],
+            utility_intent=directive.utility_intent[:, s0:s1],
+            utility_kind=directive.utility_kind[:, s0:s1],
+        )
+        return project_l1_directive_obs_xy_yaw(sliced_dir, agents.pos[:, s0:s1, :2], agents.yaw[:, s0:s1])
     return project_l1_directive_obs_xy_yaw(directive, agents.pos[..., :2], agents.yaw)
 
 
@@ -405,27 +422,47 @@ def project_l1_directive_obs_v5(directive: L1Directive, agents: Any) -> jax.Arra
     return project_l1_directive_obs_xy_yaw_v5(directive, agents.pos[..., :2], agents.yaw)
 
 
-def project_l2_order_obs(order: BotOrder, agents: Any) -> jax.Array:
-    """Re-project a world-anchored :class:`BotOrder` into ``agents`` body frame ``float32[B, A, 10]``."""
-    pos_xy = agents.pos[..., :2].astype(jnp.float32)
-    yaw_f = agents.yaw.astype(jnp.float32)
+def project_l2_order_obs(
+    order: BotOrder,
+    agents: Any,
+    *,
+    agent_slice: tuple[int, int] | None = None,
+) -> jax.Array:
+    """Re-project a world-anchored :class:`BotOrder` into ``agents`` body frame ``float32[B, K, 10]``."""
+    if agent_slice is not None:
+        s0, s1 = agent_slice
+        pos_xy = agents.pos[:, s0:s1, :2].astype(jnp.float32)
+        yaw_f = agents.yaw[:, s0:s1].astype(jnp.float32)
+        gk = order.goal_kind[:, s0:s1].astype(jnp.int32)
+        target_xy = order.target_xy[:, s0:s1, :].astype(jnp.float32)
+        ord_urgency = order.urgency[:, s0:s1].astype(jnp.float32)
+        ord_util = order.utility_intent[:, s0:s1].astype(jnp.float32)
+        has_order_raw = order.has_order.astype(jnp.bool_)
+        if has_order_raw.ndim >= 2:
+            has_order_raw = has_order_raw[:, s0:s1]
+    else:
+        pos_xy = agents.pos[..., :2].astype(jnp.float32)
+        yaw_f = agents.yaw.astype(jnp.float32)
+        gk = order.goal_kind.astype(jnp.int32)
+        target_xy = order.target_xy.astype(jnp.float32)
+        ord_urgency = order.urgency.astype(jnp.float32)
+        ord_util = order.utility_intent.astype(jnp.float32)
+        has_order_raw = order.has_order.astype(jnp.bool_)
     yaw_rad = jnp.deg2rad(yaw_f)
     cos_y = jnp.cos(yaw_rad)
     sin_y = jnp.sin(yaw_rad)
     fwd_xy = jnp.stack([cos_y, sin_y], axis=-1)
     right_xy = jnp.stack([sin_y, -cos_y], axis=-1)
 
-    has_order_raw = order.has_order.astype(jnp.bool_)
     active = jnp.broadcast_to(has_order_raw[:, None], yaw_f.shape) if has_order_raw.ndim == 1 else has_order_raw
     active_f = active.astype(jnp.float32)
 
-    gk = order.goal_kind.astype(jnp.int32)
     gk_move = jnp.where(active, (gk == jnp.int32(GOAL_MOVE)).astype(jnp.float32), jnp.float32(0.0))
     gk_take = jnp.where(active, (gk == jnp.int32(GOAL_TAKE)).astype(jnp.float32), jnp.float32(0.0))
     gk_hold = jnp.where(active, (gk == jnp.int32(GOAL_HOLD)).astype(jnp.float32), jnp.float32(0.0))
     gk_leave = jnp.where(active, (gk == jnp.int32(GOAL_LEAVE)).astype(jnp.float32), jnp.float32(0.0))
 
-    diff_xy = order.target_xy.astype(jnp.float32) - pos_xy
+    diff_xy = target_xy - pos_xy
     dist = jnp.linalg.norm(diff_xy, axis=-1)
     has_dist = dist >= jnp.float32(1e-3)
     safe_dist = jnp.where(has_dist, dist, jnp.float32(1.0))
@@ -440,10 +477,10 @@ def project_l2_order_obs(order: BotOrder, agents: Any) -> jax.Array:
     )
     urgency = jnp.where(
         active,
-        jnp.clip(order.urgency.astype(jnp.float32), jnp.float32(0.0), jnp.float32(1.0)),
+        jnp.clip(ord_urgency, jnp.float32(0.0), jnp.float32(1.0)),
         jnp.float32(0.0),
     )
-    utility_intent = jnp.where(active, order.utility_intent.astype(jnp.float32), jnp.float32(0.0))
+    utility_intent = jnp.where(active, ord_util, jnp.float32(0.0))
 
     return jnp.stack(
         [

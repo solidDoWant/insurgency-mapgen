@@ -568,14 +568,26 @@ def underbarrel_ordnance_kind(ub_kind: jax.Array) -> jax.Array:
 def agent_ordnance_stock(
     agents: AgentState,
     pickups: PickupState | None = None,
+    *,
+    agent_slice: tuple[int, int] | None = None,
 ) -> jax.Array:
-    """Return per-agent carried stock ``int16[B, A, NUM_ORD_KINDS]`` across agent stock, frags, pickups, and UGLs."""
-    base = agents.ordnance_stock.astype(jnp.int16)
-    if pickups is not None:
-        base = jnp.maximum(base, pickups.grenade_stock.astype(jnp.int16))
-    stock = base.at[..., ORD_FRAG].set(jnp.maximum(base[..., ORD_FRAG], agents.frag_stock.astype(jnp.int16)))
-    ub_ord = underbarrel_ordnance_kind(agents.weapon.underbarrel_kind)
-    ub_ammo = jnp.maximum(agents.weapon.underbarrel_ammo.astype(jnp.int16), jnp.int16(0))
+    """Return per-agent carried stock ``int16[B, K, NUM_ORD_KINDS]`` across agent stock, frags, pickups, and UGLs."""
+    if agent_slice is not None:
+        s0, s1 = agent_slice
+        base = agents.ordnance_stock[:, s0:s1, :].astype(jnp.int16)
+        if pickups is not None:
+            base = jnp.maximum(base, pickups.grenade_stock[:, s0:s1, :].astype(jnp.int16))
+        frag_stock = agents.frag_stock[:, s0:s1].astype(jnp.int16)
+        ub_ord = underbarrel_ordnance_kind(agents.weapon.underbarrel_kind[:, s0:s1])
+        ub_ammo = jnp.maximum(agents.weapon.underbarrel_ammo[:, s0:s1].astype(jnp.int16), jnp.int16(0))
+    else:
+        base = agents.ordnance_stock.astype(jnp.int16)
+        if pickups is not None:
+            base = jnp.maximum(base, pickups.grenade_stock.astype(jnp.int16))
+        frag_stock = agents.frag_stock.astype(jnp.int16)
+        ub_ord = underbarrel_ordnance_kind(agents.weapon.underbarrel_kind)
+        ub_ammo = jnp.maximum(agents.weapon.underbarrel_ammo.astype(jnp.int16), jnp.int16(0))
+    stock = base.at[..., ORD_FRAG].set(jnp.maximum(base[..., ORD_FRAG], frag_stock))
     ub_oh = jax.nn.one_hot(ub_ord.astype(jnp.int32), NUM_ORD_KINDS, dtype=jnp.int16)
     ub_add = jnp.where((ub_ord > jnp.int8(ORD_NONE))[..., None], ub_oh * ub_ammo[..., None], jnp.int16(0))
     return (stock + ub_add).at[..., ORD_NONE].set(jnp.int16(0)).astype(jnp.int16)
@@ -599,17 +611,24 @@ def has_active_own_c4(
     world: WorldDynamicState,
     *,
     max_range: float | None = None,
+    agent_slice: tuple[int, int] | None = None,
 ) -> jax.Array:
-    """Return ``bool[B, A]`` marking agents with an active own C4 in ``world`` (optionally within ``max_range``)."""
-    num_agents = int(agents.alive.shape[1])
-    agent_ids = jnp.arange(num_agents, dtype=jnp.int32)[None, :, None]
+    """Return ``bool[B, K]`` marking agents with an active own C4 in ``world`` (optionally within ``max_range``)."""
+    if agent_slice is not None:
+        s0, s1 = agent_slice
+        agent_ids = jnp.arange(s0, s1, dtype=jnp.int32)[None, :, None]
+        agent_pos = agents.pos[:, s0:s1, None, :].astype(jnp.float32)
+    else:
+        num_agents = int(agents.alive.shape[1])
+        agent_ids = jnp.arange(num_agents, dtype=jnp.int32)[None, :, None]
+        agent_pos = agents.pos[:, :, None, :].astype(jnp.float32)
     is_own_c4 = (
         world.ordnance_active[:, None, :]
         & (world.ordnance_kind[:, None, :] == jnp.int8(ORD_C4))
         & (world.ordnance_owner[:, None, :].astype(jnp.int32) == agent_ids)
     )
     if max_range is not None:
-        diff = world.ordnance_pos[:, None, :, :].astype(jnp.float32) - agents.pos[:, :, None, :].astype(jnp.float32)
+        diff = world.ordnance_pos[:, None, :, :].astype(jnp.float32) - agent_pos
         dist_sq = jnp.sum(diff * diff, axis=-1)
         is_own_c4 = is_own_c4 & (dist_sq <= jnp.float32(max_range * max_range))
     return jnp.any(is_own_c4, axis=-1).astype(jnp.bool_)
@@ -619,17 +638,19 @@ def ordnance_action_mask(
     agents: AgentState,
     pickups: PickupState | None = None,
     world: WorldDynamicState | None = None,
+    *,
+    agent_slice: tuple[int, int] | None = None,
 ) -> jax.Array:
-    """Return ``bool[B, A, NUM_ORD_KINDS]`` valid 9-way ordnance choices per agent.
+    """Return ``bool[B, K, NUM_ORD_KINDS]`` valid 9-way ordnance choices per agent.
 
     ``0 = ORD_NONE`` is always allowed. Each ``k in 1..8`` is allowed iff the agent carries
     positive stock of ``k`` (and ``ORD_C4`` additionally requires no active own C4 currently
     deployed in ``world``). Sprinting and busy-hands are intentionally excluded from the mask.
     """
-    stock = agent_ordnance_stock(agents, pickups)
+    stock = agent_ordnance_stock(agents, pickups, agent_slice=agent_slice)
     mask = (stock > jnp.int16(0)).at[..., ORD_NONE].set(jnp.bool_(True))
     if world is not None:
-        own_c4 = has_active_own_c4(agents, world)
+        own_c4 = has_active_own_c4(agents, world, agent_slice=agent_slice)
         mask = mask.at[..., ORD_C4].set(mask[..., ORD_C4] & (~own_c4))
     return mask.astype(jnp.bool_)
 
@@ -640,17 +661,22 @@ def l1_utility_action_mask(
     world: WorldDynamicState | None = None,
     *,
     detonate_range: float = C4_DETONATE_MAX_RANGE,
+    agent_slice: tuple[int, int] | None = None,
 ) -> jax.Array:
-    """Return ``bool[B, A, NUM_L1_UTILITY_CHOICES]`` valid 10-way L1 utility choices per agent.
+    """Return ``bool[B, K, NUM_L1_UTILITY_CHOICES]`` valid 10-way L1 utility choices per agent.
 
     Indices ``0..8`` match :func:`ordnance_action_mask`. Index ``9 = ORD_DETONATE_C4`` is
     enabled ONLY when the agent has an active own C4 in ``world`` within ``detonate_range``.
     """
-    base_mask = ordnance_action_mask(agents, pickups, world)
+    base_mask = ordnance_action_mask(agents, pickups, world, agent_slice=agent_slice)
     if world is None:
-        can_det = jnp.zeros(agents.alive.shape, dtype=jnp.bool_)
+        if agent_slice is not None:
+            s0, s1 = agent_slice
+            can_det = jnp.zeros((int(agents.alive.shape[0]), s1 - s0), dtype=jnp.bool_)
+        else:
+            can_det = jnp.zeros(agents.alive.shape, dtype=jnp.bool_)
     else:
-        can_det = has_active_own_c4(agents, world, max_range=detonate_range)
+        can_det = has_active_own_c4(agents, world, max_range=detonate_range, agent_slice=agent_slice)
     return jnp.concatenate([base_mask, can_det[..., None]], axis=-1).astype(jnp.bool_)
 
 

@@ -229,6 +229,7 @@ def _finalize_hier_team_step_out(
     reset_fn: ResetFn[HierarchicalEnvState, jax.Array, SimStaticTables],
     params: SimStaticTables,
     utility_fulfilled: jax.Array | None = None,
+    cached_obs_dim: int | None = None,
 ) -> tuple[HierarchicalEnvState, StepOut]:
     """Flatten hierarchical full-team stride outputs to ``B * N_att`` lanes with optional auto-reset."""
     policy_batch = resolved_batch * n_att
@@ -245,6 +246,7 @@ def _finalize_hier_team_step_out(
         last_lower_action=final_carry.last_lower_action,
         active_directive=final_carry.active_directive,
         utility_fulfilled=resolved_fulfilled,
+        cached_l0_obs=None if cached_obs_dim is None else final_carry.final_obs[:, :, :cached_obs_dim],
     )
     final_obs_flat = final_carry.final_obs.reshape((policy_batch, step_obs_dim))
     reward_flat = final_carry.reward.reshape((policy_batch,))
@@ -364,6 +366,7 @@ def _build_l1_reset_state_and_obs(
     cache_stage_prob: float = 0.0,
     cache_near_spawn_prob: float = 0.0,
     npc_policy: NpcPolicyFn | None = None,
+    cached_obs_dim: int | None = None,
 ) -> tuple[HierarchicalEnvState, jax.Array]:
     """Reset sim state, sample optional synthetic L2 orders, and build initial L1 state and obs."""
     num_agents = config.caps.agents
@@ -397,17 +400,23 @@ def _build_l1_reset_state_and_obs(
     )
     if include_l2_order:
         orders = sample_synthetic_l2_orders(k_ord, sim_state, params, dropout_prob=l2_order_dropout_prob)
-        proj = project_l2_order_obs(orders, sim_state.agents)
+        proj = (
+            project_l2_order_obs(orders, sim_state.agents, agent_slice=(0, n_att))
+            if n_att is not None
+            else project_l2_order_obs(orders, sim_state.agents, agent_slice=(controlled_agent, controlled_agent + 1))
+        )
     else:
         orders = empty_bot_order(resolved_batch, num_agents)
         proj = None
     if n_att is not None:
         base_obs = full_obs
-        obs_3d = jnp.concatenate([base_obs, proj[:, :n_att, :]], axis=-1) if proj is not None else base_obs
+        obs_3d = jnp.concatenate([base_obs, proj], axis=-1) if proj is not None else base_obs
         obs = obs_3d.reshape((resolved_batch * n_att, int(obs_3d.shape[-1])))
+        cached_l0_obs = None if cached_obs_dim is None else base_obs[:, :, :cached_obs_dim]
     else:
         base_obs = extract_commander_obs(full_obs, sim_state, controlled_agent=controlled_agent, controlled_mask=None)
-        obs = jnp.concatenate([base_obs, proj[:, controlled_agent, :]], axis=-1) if proj is not None else base_obs
+        obs = jnp.concatenate([base_obs, proj[:, 0, :]], axis=-1) if proj is not None else base_obs
+        cached_l0_obs = None if cached_obs_dim is None else base_obs[:, :cached_obs_dim]
     hier_state = HierarchicalEnvState(
         sim_state=sim_state,
         lower_hidden=jnp.zeros((resolved_batch, num_agents, lower_h_dim), dtype=jnp.float32),
@@ -416,6 +425,7 @@ def _build_l1_reset_state_and_obs(
         last_lower_action=jnp.zeros((resolved_batch, num_agents, L1_ACTION_DIM), dtype=jnp.float32),
         active_directive=empty_l1_directive(resolved_batch, num_agents),
         utility_fulfilled=jnp.zeros((resolved_batch, num_agents), dtype=jnp.bool_),
+        cached_l0_obs=cached_l0_obs,
     )
     return hier_state, obs
 
@@ -538,6 +548,80 @@ def _step_l1_order_route_reward(
     return order_rew, jnp.where(done_mask, prev_order_dist, next_d), jnp.where(done_mask, prev_order_reach, next_r)
 
 
+def _resolve_l1_team_tick_obs(
+    carry_state: SimState,
+    stride_start_tick: jax.Array,
+    cached_tick0_obs: jax.Array | None,
+    *,
+    config: SimConfig,
+    n_att: int,
+    max_ticks: int,
+    params: SimStaticTables,
+    use_l0_only_obs: bool,
+) -> jax.Array:
+    """Return L0 attacker obs, reusing ``cached_tick0_obs`` on tick 0 of the stride."""
+    if cached_tick0_obs is None:
+        return build_obs_agents(
+            carry_state,
+            config,
+            start_agent=0,
+            stop_agent=n_att,
+            max_ticks=max_ticks,
+            tables=params,
+            l0_only=use_l0_only_obs,
+        )
+    return jax.lax.cond(
+        jnp.all(carry_state.tick == stride_start_tick),
+        lambda _: cached_tick0_obs,
+        lambda _: build_obs_agents(
+            carry_state,
+            config,
+            start_agent=0,
+            stop_agent=n_att,
+            max_ticks=max_ticks,
+            tables=params,
+            l0_only=use_l0_only_obs,
+        ),
+        operand=None,
+    )
+
+
+def _resolve_l1_single_tick_obs(
+    carry_state: SimState,
+    stride_start_tick: jax.Array,
+    cached_tick0_obs: jax.Array | None,
+    *,
+    config: SimConfig,
+    controlled_agent: int,
+    max_ticks: int,
+    params: SimStaticTables,
+    use_l0_only_obs: bool,
+) -> jax.Array:
+    """Return single-agent L0 obs, reusing ``cached_tick0_obs`` on tick 0 of the stride."""
+    if cached_tick0_obs is None:
+        return build_obs_single(
+            carry_state,
+            config,
+            agent_idx=controlled_agent,
+            max_ticks=max_ticks,
+            tables=params,
+            l0_only=use_l0_only_obs,
+        )
+    return jax.lax.cond(
+        jnp.all(carry_state.tick == stride_start_tick),
+        lambda _: cached_tick0_obs,
+        lambda _: build_obs_single(
+            carry_state,
+            config,
+            agent_idx=controlled_agent,
+            max_ticks=max_ticks,
+            tables=params,
+            l0_only=use_l0_only_obs,
+        ),
+        operand=None,
+    )
+
+
 def _make_level1_hierarchical_team_env(
     tables: SimStaticTables,
     config: SimConfig,
@@ -608,6 +692,7 @@ def _make_level1_hierarchical_team_env(
             cache_near_spawn_prob=cache_near_spawn_prob,
             n_att=n_att,
             npc_policy=npc_policy,
+            cached_obs_dim=lower_raw_obs_dim,
         )
 
     def _raw_step(
@@ -649,26 +734,27 @@ def _make_level1_hierarchical_team_env(
             tick_key: PRNGKey,
         ) -> tuple[tuple[_HierStrideCarry, jax.Array, jax.Array], None]:
             carry, prev_order_dist, prev_order_reach = scan_carry
-            obs_att = build_obs_agents(
+            obs_att = _resolve_l1_team_tick_obs(
                 carry.state,
-                config,
-                start_agent=0,
-                stop_agent=n_att,
+                state.sim_state.tick,
+                state.cached_l0_obs,
+                config=config,
+                n_att=n_att,
                 max_ticks=resolved_max_ticks,
-                tables=params,
-                l0_only=use_l0_only_obs,
+                params=params,
+                use_l0_only_obs=use_l0_only_obs,
             )
-            dir_obs_all = project_l1_directive_obs(anchored_directive, carry.state.agents)
+            dir_obs_att = project_l1_directive_obs(anchored_directive, carry.state.agents, agent_slice=(0, n_att))
             l0_act_flat, next_att_h_flat = eval_frozen_policy_single(
                 lower_policy,
                 obs_att.reshape((policy_batch, lower_raw_obs_dim)),
                 carry.lower_hidden[:, :n_att, :].reshape((policy_batch, lower_h_dim)),
                 jnp.broadcast_to(carry.done[:, None], (resolved_batch, n_att)).reshape((policy_batch,)),
-                suffix=dir_obs_all[:, :n_att, :].reshape((policy_batch, L1_DIRECTIVE_DIM)),
+                suffix=dir_obs_att.reshape((policy_batch, L1_DIRECTIVE_DIM)),
                 categorical_masks=(
-                    ordnance_action_mask(carry.state.agents, carry.state.pickups, carry.state.world)[
-                        :, :n_att, :
-                    ].reshape((policy_batch, -1)),
+                    ordnance_action_mask(
+                        carry.state.agents, carry.state.pickups, carry.state.world, agent_slice=(0, n_att)
+                    ).reshape((policy_batch, -1)),
                 ),
             )
             next_lower_h = carry.lower_hidden.at[:, :n_att, :].set(
@@ -719,18 +805,16 @@ def _make_level1_hierarchical_team_env(
             active = ~was_done
             step_reward = out.reward[:, :n_att].astype(jnp.float32)
             if reward_shaping is not None:
-                step_reward = (
-                    step_reward
-                    + compute_dense_step_shaping_per_agent(
-                        carry.state,
-                        stepped_state,
-                        out.info,
-                        attacking_team=active_rules.attacking_team,
-                        shaping=reward_shaping,
-                        tables=params,
-                        max_ticks=resolved_max_ticks,
-                        move_xy=tick_action.move.move_xy,
-                    )[:, :n_att]
+                step_reward = step_reward + compute_dense_step_shaping_per_agent(
+                    carry.state,
+                    stepped_state,
+                    out.info,
+                    attacking_team=active_rules.attacking_team,
+                    shaping=reward_shaping,
+                    tables=params,
+                    max_ticks=resolved_max_ticks,
+                    move_xy=tick_action.move.move_xy,
+                    agent_slice=(0, n_att),
                 )
             order_rew, next_order_dist, next_order_reach = _step_l1_order_route_reward(
                 carry.state,
@@ -798,6 +882,7 @@ def _make_level1_hierarchical_team_env(
             reset_key=key,
             reset_fn=reset_fn,
             params=params,
+            cached_obs_dim=lower_raw_obs_dim,
         )
 
     step_fn: StepFn[HierarchicalEnvState, jax.Array, SimStaticTables] = (
@@ -864,6 +949,7 @@ def make_level1_hierarchical_env(
     step_obs_dim = l1_order_obs_dim(config.caps) if include_l2_order else base_obs_dim
     lower_h_dim = policy_hidden_dim(lower_policy)
     use_l0_only_obs = can_use_l0_only_obs(lower_policy, config.caps)
+    lower_raw_obs_dim = l0_obs_dim(config.caps) if use_l0_only_obs else base_obs_dim
     l1_single_scripted = _single_agent_scripted_mask(npc_policy, resolved_batch, num_agents, controlled_agent)
     max_decision_steps = max(1, math.ceil(resolved_max_ticks / decision_stride))
 
@@ -894,6 +980,7 @@ def make_level1_hierarchical_env(
             n_att=None,
             controlled_agent=controlled_agent,
             npc_policy=npc_policy,
+            cached_obs_dim=lower_raw_obs_dim,
         )
 
     def _raw_step(
@@ -937,25 +1024,34 @@ def make_level1_hierarchical_env(
             tick_key: PRNGKey,
         ) -> tuple[tuple[_HierStrideCarry, jax.Array, jax.Array], None]:
             carry, prev_order_dist, prev_order_reach = scan_carry
-            obs_ctrl = build_obs_single(
+            obs_ctrl = _resolve_l1_single_tick_obs(
                 carry.state,
-                config,
-                agent_idx=controlled_agent,
+                state.sim_state.tick,
+                state.cached_l0_obs,
+                config=config,
+                controlled_agent=controlled_agent,
                 max_ticks=resolved_max_ticks,
-                tables=params,
-                l0_only=use_l0_only_obs,
+                params=params,
+                use_l0_only_obs=use_l0_only_obs,
             )
-            dir_obs_all = project_l1_directive_obs(anchored_directive, carry.state.agents)
+            dir_obs_ctrl = project_l1_directive_obs(
+                anchored_directive,
+                carry.state.agents,
+                agent_slice=(controlled_agent, controlled_agent + 1),
+            )[:, 0, :]
             l0_act, next_ctrl_h = eval_frozen_policy_single(
                 lower_policy,
                 obs_ctrl,
                 carry.lower_hidden[:, controlled_agent, :],
                 carry.done,
-                suffix=dir_obs_all[:, controlled_agent, :],
+                suffix=dir_obs_ctrl,
                 categorical_masks=(
-                    ordnance_action_mask(carry.state.agents, carry.state.pickups, carry.state.world)[
-                        :, controlled_agent, :
-                    ],
+                    ordnance_action_mask(
+                        carry.state.agents,
+                        carry.state.pickups,
+                        carry.state.world,
+                        agent_slice=(controlled_agent, controlled_agent + 1),
+                    )[:, 0, :],
                 ),
             )
             next_lower_h = carry.lower_hidden.at[:, controlled_agent, :].set(next_ctrl_h)
@@ -1056,6 +1152,7 @@ def make_level1_hierarchical_env(
             last_lower_action=final_carry.last_lower_action,
             active_directive=final_carry.active_directive,
             utility_fulfilled=jnp.zeros(final_carry.state.agents.alive.shape, dtype=jnp.bool_),
+            cached_l0_obs=final_carry.final_obs[:, :lower_raw_obs_dim],
         )
         base_info: dict[str, Any] = {
             "outcome": final_carry.state.objectives.outcome,
