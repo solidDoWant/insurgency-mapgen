@@ -25,6 +25,11 @@ from typing import Any, Final, NamedTuple
 import jax
 import jax.numpy as jnp
 
+from mapgen.sim.core._cuda_ffi import cuda_ffi_available
+from mapgen.sim.core._cuda_scripted_policy import (
+    cuda_scripted_sim_action,
+    supports_cuda_scripted_policy,
+)
 from mapgen.sim.core.adapters import FLAT_ACTION_DIM, MAX_PITCH_DELTA_DEG, MAX_YAW_DELTA_DEG
 from mapgen.sim.core.ballistics import BallisticsTables, CombatAction, agent_eye_heights, stance_chest_heights
 from mapgen.sim.core.explosives import (
@@ -2012,6 +2017,107 @@ def _scripted_perception_nav_steer_pallas(
     )
 
 
+def _resolve_use_cuda_ffi(
+    use_pallas: bool | None,
+    pallas_interpret: bool,
+    tables: SimStaticTables,
+    num_agents: int,
+) -> bool:
+    return (
+        use_pallas is None
+        and not pallas_interpret
+        and not bool(jax.config.jax_disable_jit)
+        and cuda_ffi_available()
+        and supports_cuda_scripted_policy(tables, num_agents)
+    )
+
+
+def _scripted_sim_action_cuda(
+    key: PRNGKey,
+    state: SimState,
+    tables: SimStaticTables,
+    config: SimConfig,
+    cfg: ScriptedPolicyParams,
+    *,
+    obj_xyz: jax.Array,
+    has_obj: jax.Array,
+    is_cache: jax.Array,
+    gear_toggles: jax.Array | None,
+    attacking_team: int,
+    arrive_r: float | jax.Array,
+    cover_hp: jax.Array,
+    cover_sup: jax.Array,
+    max_yaw: jax.Array,
+    max_pitch: jax.Array,
+    fire_ang: jax.Array,
+    aim_err_base: float | jax.Array,
+) -> SimAction:
+    agents = state.agents
+    batch_size, num_agents = int(agents.alive.shape[0]), int(agents.alive.shape[1])
+    b_idx = jnp.arange(batch_size, dtype=jnp.int32)[:, None]
+    area_cap = int(tables.area_centers.shape[-2])
+    cur_area = jnp.clip(agents.area_idx, 0, area_cap - 1)
+    obj_xyz_bc = jnp.broadcast_to(obj_xyz[:, None, :], (batch_size, num_agents, 3))
+    stage_idx = state.objectives.stage
+
+    obj_goal_area = _resolve_goal_area(
+        tables,
+        cfg,
+        cur_area=cur_area,
+        obj_xyz_bc=obj_xyz_bc,
+        b_idx=b_idx,
+        batch_size=batch_size,
+        num_agents=num_agents,
+        area_cap=area_cap,
+        stage_idx=stage_idx,
+    )
+    att_spawn_xyz, has_att_spawn = _stage_attacker_spawn_xyz(stage_idx, tables, cfg, batch_size)
+    wp_areas, wp_xyz, has_patrol_route = _resolve_patrol_waypoints_for_lanes(
+        tables,
+        cfg,
+        obj_xyz=obj_xyz,
+        obj_goal_area=obj_goal_area,
+        att_spawn_xyz=att_spawn_xyz,
+        stage_idx=stage_idx,
+        batch_size=batch_size,
+    )
+    k_yaw, k_pitch = jax.random.split(key)
+    raw_yaw_noise = jax.random.normal(k_yaw, (batch_size, num_agents), dtype=jnp.float32)
+    raw_pitch_noise = jax.random.normal(k_pitch, (batch_size, num_agents), dtype=jnp.float32)
+
+    return cuda_scripted_sim_action(
+        state=state,
+        tables=tables,
+        config=config,
+        obj_xyz=obj_xyz,
+        has_obj=has_obj,
+        is_cache=is_cache,
+        obj_goal_area=obj_goal_area,
+        att_spawn_xyz=att_spawn_xyz,
+        has_att_spawn=has_att_spawn,
+        wp_areas=wp_areas,
+        wp_xyz=wp_xyz,
+        has_patrol_route=has_patrol_route,
+        is_shotgun=_is_shotgun_active(agents, tables),
+        raw_yaw_noise=raw_yaw_noise,
+        raw_pitch_noise=raw_pitch_noise,
+        gear_toggles=gear_toggles,
+        attacking_team=attacking_team,
+        arrive_r=arrive_r,
+        cover_hp=cover_hp,
+        cover_sup=cover_sup,
+        max_yaw=max_yaw,
+        max_pitch=max_pitch,
+        fire_ang=fire_ang,
+        aim_err_base=aim_err_base,
+        defender_patrol_enabled=bool(cfg.defender_patrol_enabled),
+        defender_anchor_frac=float(cfg.defender_anchor_frac),
+        defender_anchor_spread_radius=float(cfg.defender_anchor_spread_radius),
+        defender_patrol_period_ticks=int(cfg.defender_patrol_period_ticks),
+        defender_investigate_ticks=int(cfg.defender_investigate_ticks),
+    )
+
+
 def _scripted_sim_action_impl(
     key: PRNGKey,
     state: SimState,
@@ -2036,10 +2142,29 @@ def _scripted_sim_action_impl(
     )
 
     obj_xyz, has_obj, is_cache = _stage_objective_xyz_and_cache(state.objectives.stage, tables, cfg, batch_size)
-    horiz_speed = jnp.linalg.norm(agents.vel[..., :2].astype(jnp.float32), axis=-1)
-    pallas_active = resolve_scripted_use_pallas(tables, use_pallas=use_pallas, pallas_interpret=pallas_interpret)
+    if _resolve_use_cuda_ffi(use_pallas, pallas_interpret, tables, num_agents):
+        return _scripted_sim_action_cuda(
+            key,
+            state,
+            tables,
+            config,
+            cfg,
+            obj_xyz=obj_xyz,
+            has_obj=has_obj,
+            is_cache=is_cache,
+            gear_toggles=gear_toggles,
+            attacking_team=att_team,
+            arrive_r=arrive_r,
+            cover_hp=cover_hp,
+            cover_sup=cover_sup,
+            max_yaw=max_yaw,
+            max_pitch=max_pitch,
+            fire_ang=fire_ang,
+            aim_err_base=aim_err_base,
+        )
 
-    if pallas_active:
+    horiz_speed = jnp.linalg.norm(agents.vel[..., :2].astype(jnp.float32), axis=-1)
+    if resolve_scripted_use_pallas(tables, use_pallas=use_pallas, pallas_interpret=pallas_interpret):
         (
             sees_enemy,
             aim_yaw_enemy,
