@@ -1126,7 +1126,7 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
 
     from mapgen.sim.core.checkpoint import _read_checkpoint_meta
     from mapgen.sim.core.exams_metrics import CoreExamConfig
-    from mapgen.sim.core.map_bridge import compute_common_map_pad_target, stage_map_spec_for_device
+    from mapgen.sim.core.map_bridge import MapSpec, compute_common_map_pad_target, stage_map_spec_for_device
     from mapgen.sim.core.train_runner import train_level0_core
     from mapgen.sim.rl_norm import obs_min_std_from_meta
 
@@ -1153,12 +1153,21 @@ def run_training(args: argparse.Namespace) -> dict[str, Any]:
         enable_rays=True,
         map_cache_dir=map_cache_dir,
     )
-    exam_pad_target = compute_common_map_pad_target(exam_specs, unify_rules=True) if len(exam_specs) > 1 else None
-    staged_exam_specs = [stage_map_spec_for_device(spec, exam_pad_target) for spec in exam_specs]
+    has_real_exam_specs = bool(exam_specs) and all(isinstance(spec, MapSpec) for spec in exam_specs)
+    exam_pad_target = (
+        compute_common_map_pad_target(exam_specs, unify_rules=True)
+        if has_real_exam_specs and len(exam_specs) > 1
+        else None
+    )
+    staged_exam_specs = (
+        [stage_map_spec_for_device(spec, exam_pad_target) for spec in exam_specs]
+        if has_real_exam_specs
+        else list(exam_specs)
+    )
     staged_combat_exam_specs = _resize_map_specs_agents(staged_exam_specs, 2)
     combat_exam_pad_target = (
         compute_common_map_pad_target(staged_combat_exam_specs, unify_rules=True)
-        if len(staged_combat_exam_specs) > 1
+        if has_real_exam_specs and len(staged_combat_exam_specs) > 1
         else None
     )
 

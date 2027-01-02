@@ -1238,14 +1238,14 @@ def stage_map_spec_for_device(
 ) -> MapSpec:
     """Stage one :class:`MapSpec` onto ``device`` (default accelerator), lazily padding when ``pad_target`` is set.
 
-    Returns ``spec`` unchanged (zero-copy no-op) when ``spec.tables`` is already resident on
-    ``device`` and already matches ``pad_target``.
+    Returns ``spec`` unchanged (zero-copy no-op) when ``pad_target`` is set and ``spec.tables``
+    is already resident on ``device`` with matching padded shapes and rules.
     """
     target_dev = jax.devices()[0] if device is None else device
-    if _is_map_spec_staged_for_device(spec, pad_target, target_dev):
-        return spec
     if pad_target is None:
         return spec._replace(tables=jax.device_put(spec.tables, target_dev))
+    if _is_map_spec_staged_for_device(spec, pad_target, target_dev):
+        return spec
     return pad_single_map_spec(spec, pad_target, device=target_dev)
 
 

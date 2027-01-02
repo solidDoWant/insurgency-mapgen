@@ -168,7 +168,6 @@ def test_stage_map_spec_for_device_reuses_already_staged_spec_and_2agent_view(
 
     assert stage_map_spec_for_device(staged_a, pad_target) is staged_a
     assert stage_map_spec_for_device(staged_b, pad_target) is staged_b
-    assert stage_map_spec_for_device(staged_a, None) is staged_a
     assert stage_map_spec_for_device(combat_specs[0], combat_pad_target) is combat_specs[0]
     assert stage_map_spec_for_device(combat_specs[1], combat_pad_target) is combat_specs[1]
 
