@@ -13,6 +13,12 @@ import jax
 import jax.numpy as jnp
 
 from mapgen.sim.constants import FULL_HEALTH
+from mapgen.sim.core._cuda_ffi import cuda_ffi_available
+from mapgen.sim.core._cuda_obs import (
+    build_obs_agents_cuda,
+    build_obs_single_cuda,
+    supports_cuda_obs,
+)
 from mapgen.sim.core._movement_constants import CRAWL_LOWER_SECONDS, MAX_VIEW_PITCH, wrap_yaw
 from mapgen.sim.core._obs_single_pallas import (
     build_obs_agents_pallas,
@@ -1852,6 +1858,92 @@ def _build_pallas_weapon_tables(
     return weapon_obs_table, enemy_prop_table_with_knife, first_rocket_idx
 
 
+def _resolve_obs_use_cuda_ffi(
+    state: SimState,
+    config: SimConfig,
+    *,
+    start_agent: int,
+    stop_agent: int,
+    tables: SimStaticTables | None,
+    use_pallas: bool | None,
+    pallas_interpret: bool,
+) -> bool:
+    """Resolve whether observation assembly should dispatch to the fused CUDA FFI kernel."""
+    return (
+        use_pallas is None
+        and not pallas_interpret
+        and (not bool(jax.config.jax_disable_jit))
+        and cuda_ffi_available()
+        and supports_cuda_obs(state, config, start_agent=start_agent, stop_agent=stop_agent, tables=tables)
+    )
+
+
+def _build_obs_single_fused_dispatch(
+    state: SimState,
+    config: SimConfig,
+    *,
+    agent_idx: int,
+    l0_only: bool,
+    tables: SimStaticTables | None,
+    fired: jax.Array | None,
+    enemy_yaw_known: jax.Array | None,
+    use_cuda_ffi: bool,
+    pallas_interpret: bool,
+) -> jax.Array:
+    """Prepare static/RNG buffers and run the fused CUDA FFI or Pallas-Triton kernel for ``build_obs_single``."""
+    num_agents = int(state.agents.alive.shape[1])
+    weapon_obs_table, enemy_prop_table_with_knife, first_rocket_idx = _build_pallas_weapon_tables(tables)
+    aim_noise = (
+        _sample_aim_obs_noise_deg_single(state, config, agent_idx=agent_idx)
+        if config.aim_obs_noise_scale > 0.0
+        else None
+    )
+    k_take = min(ENEMY_SET_K, num_agents)
+    weapon_dropout = (
+        _sample_enemy_weapon_dropout_mask_single(
+            state,
+            agent_idx=agent_idx,
+            num_slots=k_take,
+            prob=config.enemy_weapon_unknown_prob,
+        )
+        if config.enemy_weapon_unknown_prob > 0.0 and k_take > 0
+        else None
+    )
+    width = l0_obs_dim(config.caps) if l0_only else obs_dim(config.caps)
+    if use_cuda_ffi:
+        return build_obs_single_cuda(
+            state,
+            config,
+            agent_idx=agent_idx,
+            obs_width=width,
+            l0_only=l0_only,
+            tables=tables,
+            fired=fired,
+            enemy_yaw_known=enemy_yaw_known,
+            weapon_obs_table=weapon_obs_table,
+            enemy_prop_table_with_knife=enemy_prop_table_with_knife,
+            first_rocket_idx=first_rocket_idx,
+            aim_noise=aim_noise,
+            weapon_dropout=weapon_dropout,
+        )
+    return build_obs_single_pallas(
+        state,
+        config,
+        agent_idx=agent_idx,
+        obs_width=width,
+        l0_only=l0_only,
+        tables=tables,
+        fired=fired,
+        enemy_yaw_known=enemy_yaw_known,
+        weapon_obs_table=weapon_obs_table,
+        enemy_prop_table_with_knife=enemy_prop_table_with_knife,
+        first_rocket_idx=first_rocket_idx,
+        aim_noise=aim_noise,
+        weapon_dropout=weapon_dropout,
+        interpret=pallas_interpret,
+    )
+
+
 def build_obs_single(
     state: SimState,
     config: SimConfig,
@@ -1870,7 +1962,7 @@ def build_obs_single(
     Avoids ``[B, A, A]`` pairwise work across all observers by computing only ``[B, A]``
     relations for ``agent_idx``. Bit-exact with ``build_obs(state, config, ...)[:, agent_idx, :]``
     (or ``slice_l0_obs(build_obs(...), config.caps)[:, agent_idx, :]`` when ``l0_only=True``).
-    Dispatches to the fused Pallas-Triton GPU kernel when available unless ``use_pallas=False``.
+    Dispatches to the fused CUDA FFI kernel (or Pallas-Triton fallback) on GPU unless ``use_pallas=False``.
     """
     del max_ticks
     agents = state.agents
@@ -1879,40 +1971,26 @@ def build_obs_single(
     if agent_idx < 0 or agent_idx >= num_agents:
         raise ValueError(f"agent_idx must be in [0, {num_agents}), got {agent_idx}")
 
-    if resolve_obs_single_use_pallas(use_pallas=use_pallas, pallas_interpret=pallas_interpret):
-        weapon_obs_table, enemy_prop_table_with_knife, first_rocket_idx = _build_pallas_weapon_tables(tables)
-        aim_noise = (
-            _sample_aim_obs_noise_deg_single(state, config, agent_idx=agent_idx)
-            if config.aim_obs_noise_scale > 0.0
-            else None
-        )
-        k_take = min(ENEMY_SET_K, num_agents)
-        weapon_dropout = (
-            _sample_enemy_weapon_dropout_mask_single(
-                state,
-                agent_idx=agent_idx,
-                num_slots=k_take,
-                prob=config.enemy_weapon_unknown_prob,
-            )
-            if config.enemy_weapon_unknown_prob > 0.0 and k_take > 0
-            else None
-        )
-        width = l0_obs_dim(config.caps) if l0_only else obs_dim(config.caps)
-        return build_obs_single_pallas(
+    use_cuda_ffi = _resolve_obs_use_cuda_ffi(
+        state,
+        config,
+        start_agent=agent_idx,
+        stop_agent=agent_idx + 1,
+        tables=tables,
+        use_pallas=use_pallas,
+        pallas_interpret=pallas_interpret,
+    )
+    if use_cuda_ffi or resolve_obs_single_use_pallas(use_pallas=use_pallas, pallas_interpret=pallas_interpret):
+        return _build_obs_single_fused_dispatch(
             state,
             config,
             agent_idx=agent_idx,
-            obs_width=width,
             l0_only=l0_only,
             tables=tables,
             fired=fired,
             enemy_yaw_known=enemy_yaw_known,
-            weapon_obs_table=weapon_obs_table,
-            enemy_prop_table_with_knife=enemy_prop_table_with_knife,
-            first_rocket_idx=first_rocket_idx,
-            aim_noise=aim_noise,
-            weapon_dropout=weapon_dropout,
-            interpret=pallas_interpret,
+            use_cuda_ffi=use_cuda_ffi,
+            pallas_interpret=pallas_interpret,
         )
 
     yaw_rad = jnp.deg2rad(agents.yaw[:, agent_idx].astype(jnp.float32))
@@ -2714,9 +2792,10 @@ def _build_obs_agents_pallas_dispatch(
     tables: SimStaticTables | None,
     fired: jax.Array | None,
     enemy_yaw_known: jax.Array | None,
-    pallas_interpret: bool,
+    use_cuda_ffi: bool = False,
+    pallas_interpret: bool = False,
 ) -> jax.Array:
-    """Prepare static/RNG buffers and run the 2D-grid Pallas-Triton kernel for ``build_obs_agents``."""
+    """Prepare static/RNG buffers and run the fused CUDA FFI or Pallas-Triton kernel for ``build_obs_agents``."""
     num_agents = int(state.agents.alive.shape[1])
     weapon_obs_table, enemy_prop_table_with_knife, first_rocket_idx = _build_pallas_weapon_tables(tables)
     aim_noise = (
@@ -2736,6 +2815,23 @@ def _build_obs_agents_pallas_dispatch(
         if config.enemy_weapon_unknown_prob > 0.0 and k_take > 0
         else None
     )
+    if use_cuda_ffi:
+        return build_obs_agents_cuda(
+            state,
+            config,
+            start_agent=start_agent,
+            stop_agent=stop_agent,
+            obs_width=width,
+            l0_only=l0_only,
+            tables=tables,
+            fired=fired,
+            enemy_yaw_known=enemy_yaw_known,
+            weapon_obs_table=weapon_obs_table,
+            enemy_prop_table_with_knife=enemy_prop_table_with_knife,
+            first_rocket_idx=first_rocket_idx,
+            aim_noise=aim_noise,
+            weapon_dropout=weapon_dropout,
+        )
     return build_obs_agents_pallas(
         state,
         config,
@@ -2772,7 +2868,7 @@ def build_obs_agents(
     """Build ``float32[B, K, obs_dim]`` (or ``l0_obs_dim``) observations for agents ``[start_agent:stop_agent]``.
 
     Avoids ``[B, A, A]`` pairwise work over non-controlled agents by computing only ``[B, K, A]``
-    relations (or dispatching to the fused 2D-grid Pallas-Triton kernel ``(ceil(B/64), K)`` on GPU).
+    relations (or dispatching to the fused 2D-grid CUDA FFI / Pallas-Triton kernel on GPU).
     Bit-exact with ``build_obs(state, config, ..., l0_only=l0_only)[:, start_agent:stop_agent, :]``.
     """
     del max_ticks
@@ -2786,7 +2882,16 @@ def build_obs_agents(
     if num_slice == 0:
         return jnp.zeros((batch_size, 0, width), dtype=jnp.float32)
 
-    if resolve_obs_single_use_pallas(use_pallas=use_pallas, pallas_interpret=pallas_interpret):
+    use_cuda_ffi = _resolve_obs_use_cuda_ffi(
+        state,
+        config,
+        start_agent=start_agent,
+        stop_agent=end_agent,
+        tables=tables,
+        use_pallas=use_pallas,
+        pallas_interpret=pallas_interpret,
+    )
+    if use_cuda_ffi or resolve_obs_single_use_pallas(use_pallas=use_pallas, pallas_interpret=pallas_interpret):
         return _build_obs_agents_pallas_dispatch(
             state,
             config,
@@ -2797,6 +2902,7 @@ def build_obs_agents(
             tables=tables,
             fired=fired,
             enemy_yaw_known=enemy_yaw_known,
+            use_cuda_ffi=use_cuda_ffi,
             pallas_interpret=pallas_interpret,
         )
 
