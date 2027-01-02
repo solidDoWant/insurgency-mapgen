@@ -8,14 +8,14 @@ import numpy as np
 import pytest
 from jax._src.pallas.triton import lowering as triton_lowering
 
-from mapgen.sim.core import (
+from mapgen.sim.core._obs_single_pallas import OBS_SINGLE_BLOCK_B, build_obs_agents_pallas
+from mapgen.sim.core.step_obs import (
+    _build_pallas_weapon_tables,
     build_obs,
     build_obs_agents,
     l0_obs_dim,
     obs_dim,
 )
-from mapgen.sim.core._obs_single_pallas import OBS_SINGLE_BLOCK_B, build_obs_agents_pallas
-from mapgen.sim.core.step_obs import _build_pallas_weapon_tables
 from tests.sim.test_pallas_obs_single import _inspect_triton_jaxpr, _make_rich_state
 
 

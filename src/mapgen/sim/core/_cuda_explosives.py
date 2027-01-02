@@ -32,6 +32,7 @@ from typing import Any, Final
 import jax
 import jax.numpy as jnp
 
+from mapgen.sim import settings as _sim_settings
 from mapgen.sim.constants import FULL_HEALTH
 from mapgen.sim.core._cuda_ffi import make_cuda_ffi_call
 from mapgen.sim.core.bvh import _INV_DIR_MAX, RAY_EPSILON
@@ -92,7 +93,6 @@ from mapgen.sim.core.explosives_pallas import (
     _prepare_fallback_grid,
     _prepare_spawn_zones,
 )
-from mapgen.sim.core.movement import CRAWL_LOWER_SECONDS, MAX_STEP_UP
 from mapgen.sim.core.state import (
     BREAKABLE_WINDOW,
     DEFAULT_BREAKABLE_WINDOW_HP,
@@ -116,6 +116,9 @@ from mapgen.sim.deafness import BLAST_SECONDS, FLASH_ROWS, MUFFLED, SILENT
 from mapgen.sim.flash import FACING_ANGLES, FLASH_HOLD, SIDE_SECONDS
 from mapgen.sim.hullfield import CELL, HULL_HALF_WIDTH, STANCE_HEIGHTS
 from mapgen.sim.jaxsuppression import BLAST_RISE, FLASH_RISE, FLASH_SIDE_SHARES, HOLD_SECONDS, MAX_LEVEL
+
+CRAWL_LOWER_SECONDS = float(_sim_settings.GAME_VALUES.crawl_grace)
+MAX_STEP_UP = 24.0
 
 CUDA_EXPLOSIVES_STEP_KERNEL_NAME: Final[str] = "cuda_explosives_step_kernel"
 _MAX_SHARED_MEM_BYTES: Final[int] = 48 * 1024
