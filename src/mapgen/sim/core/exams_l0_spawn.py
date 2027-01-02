@@ -260,10 +260,15 @@ def _resolve_pair_elev_mask(
         return None
     if walk_target_areas is None:
         col_z = area_z[:, None, :]
+        row_z = area_z[:, :, None]
     else:
         safe_col_areas = jnp.clip(walk_target_areas, 0, area_cap - 1)
-        col_z = jnp.take_along_axis(area_z, safe_col_areas, axis=-1)[:, None, :]
-    return jnp.abs(area_z[:, :, None] - col_z) >= jnp.float32(_ELEVATED_MIN_DZ)
+        b_eff = max(int(area_z.shape[0]), int(safe_col_areas.shape[0]))
+        z_bc = jnp.broadcast_to(area_z, (b_eff, area_cap))
+        col_bc = jnp.broadcast_to(safe_col_areas, (b_eff, int(safe_col_areas.shape[-1])))
+        col_z = jnp.take_along_axis(z_bc, col_bc, axis=-1)[:, None, :]
+        row_z = z_bc[:, :, None]
+    return jnp.abs(row_z - col_z) >= jnp.float32(_ELEVATED_MIN_DZ)
 
 
 def _resolve_row_elev_mask(
