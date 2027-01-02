@@ -1360,7 +1360,7 @@ def _prepare_area_light_buffers(tables: SimStaticTables) -> tuple[int, int, jax.
     return mode, area_cap, al.astype(jnp.float32).reshape(-1)
 
 
-def cuda_perception_step_pipeline(  # noqa: PLR0917
+def cuda_perception_step_pipeline(  # noqa: PLR0915, PLR0917
     key: jax.Array,
     agents: AgentState,
     perception: PerceptionState,
@@ -1732,7 +1732,19 @@ def cuda_perception_step_pipeline(  # noqa: PLR0917
             f32_args=(float(full_light), dark_scale, float(glare_scale)),
         ),
     )
-    launcher = make_cuda_ffi_pipeline(stages, out_specs)
+    # Alias in-place PerceptionState buffers (exact shape+dtype matches) for zero-copy updates.
+    aliases = {
+        11: 2,  # blind_ticks
+        12: 3,  # deaf_ticks
+        13: 4,  # suppression
+        14: 5,  # suppression_hold_timer
+        15: 6,  # deaf_hearing_scale
+        40: 16,  # held_look_ok
+        41: 17,  # held_look_ttl
+        44: 18,  # last_seen_pos
+        45: 19,  # last_seen_tick
+    }
+    launcher = make_cuda_ffi_pipeline(stages, out_specs, input_output_aliases=aliases)
     outs = launcher(*inputs)
 
     ba = (batch, num_agents)

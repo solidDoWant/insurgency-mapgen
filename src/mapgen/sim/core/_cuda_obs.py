@@ -381,9 +381,10 @@ extern "C" __global__ void cuda_obs_agents_kernel(
     const int32_t* __restrict__ counter_ticks,
     const uint8_t* __restrict__ obj_mask,
     const uint8_t* __restrict__ has_stage_mask,
+    const uint8_t* __restrict__ active_lanes,
     // Output buffer (1)
     float* __restrict__ out,
-    // i32_args (34)
+    // i32_args (35)
     int32_t batch_size,
     int32_t num_agents,
     int32_t start_agent,
@@ -418,12 +419,14 @@ extern "C" __global__ void cuda_obs_agents_kernel(
     int32_t obj_area_mask_batched,
     int32_t obj_area_mask_stages,
     int32_t obj_area_mask_areas,
+    int32_t has_active_lanes,
     // f32_args (1)
     float dt
 ) {
     int32_t b = static_cast<int32_t>(blockIdx.x * blockDim.x + threadIdx.x);
     int32_t k_idx = static_cast<int32_t>(blockIdx.y);
     if (b >= batch_size || k_idx >= num_slice) return;
+    if (has_active_lanes != 0 && active_lanes[b] == 0u) return;
 
     int32_t agent_idx = start_agent + k_idx;
     int32_t base_b = b * num_agents;
@@ -1137,6 +1140,7 @@ def build_obs_agents_cuda(
     first_rocket_idx: jax.Array | None,
     aim_noise: tuple[jax.Array, jax.Array, jax.Array] | None,
     weapon_dropout: jax.Array | None,
+    active_lanes: jax.Array | None = None,
 ) -> jax.Array:
     """Run the fused 2D-grid CUDA FFI kernel for ``build_obs_agents`` and return ``float32[B, K, obs_width]``."""
     agents, perc = state.agents, state.perception
@@ -1236,6 +1240,7 @@ def build_obs_agents_cuda(
             int(obj_meta["obj_area_mask_batched"]),
             int(obj_meta["obj_area_mask_stages"]),
             int(obj_meta["obj_area_mask_areas"]),
+            1 if active_lanes is not None else 0,
         ),
         f32_args=(float(config.dt),),
     )
@@ -1310,6 +1315,9 @@ def build_obs_agents_cuda(
         state.objectives.counter_ticks.astype(jnp.int32).reshape(batch_size),
         obj_mask_2d,
         has_sm_1d,
+        jnp.asarray(active_lanes, dtype=jnp.bool_).astype(jnp.uint8).reshape(batch_size)
+        if active_lanes is not None
+        else jnp.zeros((1,), dtype=jnp.uint8),
     )
 
 
@@ -1328,6 +1336,7 @@ def build_obs_single_cuda(
     first_rocket_idx: jax.Array | None,
     aim_noise: tuple[jax.Array, jax.Array, jax.Array] | None,
     weapon_dropout: jax.Array | None,
+    active_lanes: jax.Array | None = None,
 ) -> jax.Array:
     """Run the fused CUDA FFI kernel for ``build_obs_single`` and return ``float32[B, obs_width]``."""
     return build_obs_agents_cuda(
@@ -1345,6 +1354,7 @@ def build_obs_single_cuda(
         first_rocket_idx=first_rocket_idx,
         aim_noise=None if aim_noise is None else (aim_noise[0][:, None], aim_noise[1][:, None], aim_noise[2][:, None]),
         weapon_dropout=None if weapon_dropout is None else weapon_dropout[:, None, :],
+        active_lanes=active_lanes,
     )[:, 0, :]
 
 

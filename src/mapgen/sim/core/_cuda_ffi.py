@@ -166,8 +166,8 @@ bool ReadInt64Scalar(const XLA_FFI_Scalar* s, int64_t* out) {
   }
 }
 
-constexpr int kMaxBuffers = 256;
-constexpr int kMaxParams = 384;
+constexpr int kMaxBuffers = 512;
+constexpr int kMaxParams = 512;
 constexpr int kMaxPipelineStages = 32;
 
 }  // namespace
@@ -635,7 +635,7 @@ def _ffi_source_digest(compiler: tuple[str, ...] | None = None) -> str:
     with contextlib.suppress(OSError):
         header_bytes = c_api_path.read_bytes()
     h = hashlib.sha256()
-    h.update(b"mapgen_cuda_ffi_v3\n")
+    h.update(b"mapgen_cuda_ffi_v4\n")
     h.update(_cxx_version(resolved).encode("utf-8"))
     h.update(b"\n")
     h.update(header_bytes)

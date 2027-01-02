@@ -1521,6 +1521,310 @@ def cuda_waypoints_step(
     return wp_idx.reshape(ba), wp_anchor.reshape(*ba, 3), wp_stuck.reshape(ba)
 
 
+def cuda_post_step_pipeline(  # noqa: PLR0915
+    prev_agents: AgentState,
+    work_agents: AgentState,
+    world: WorldDynamicState,
+    tables: SimStaticTables,
+    *,
+    prev_tick: jax.Array,
+    prev_outcome: jax.Array,
+    next_outcome: jax.Array,
+    prev_stage: jax.Array,
+    next_stage: jax.Array,
+    prev_episode_return: jax.Array,
+    stage_captured: jax.Array,
+    bullet_breakable_damage: jax.Array | None,
+    blast_breakable_damage: jax.Array | None,
+    move_xy: jax.Array | None,
+    enable_doors: bool,
+    max_ticks: int,
+    attacking_team: int,
+    door_interact_range: float = DOOR_INTERACT_RANGE,
+) -> tuple[
+    WorldDynamicState,
+    jax.Array,
+    jax.Array,
+    jax.Array,
+    jax.Array,
+    jax.Array,
+    jax.Array,
+    jax.Array,
+    jax.Array,
+]:
+    """Chain ``doors_breakables -> waypoints -> outcome_reward`` in ONE ``mapgen_cuda_nvrtc_pipeline`` node.
+
+    Uses ``input_output_aliases`` for zero-copy in-place mutation of ``waypoint_*``,
+    ``episode_return``, ``tick``, and (when enabled) ``door_open`` / ``breakable_hp``.
+    Returns ``(next_world, wp_area, wp_anchor, wp_stuck, reward, ep_return, final_tick,
+    terminated, truncated)``.
+    """
+    batch_size, num_agents = int(work_agents.alive.shape[0]), int(work_agents.alive.shape[1])
+    total_agents = batch_size * num_agents
+    dummy_f32 = jnp.zeros((1,), dtype=jnp.float32)
+    dummy_u8 = jnp.zeros((1,), dtype=jnp.uint8)
+    dummy_i32 = jnp.zeros((1,), dtype=jnp.int32)
+
+    run_doors = enable_doors and (tables.door_bounds is not None or tables.breakable_bounds is not None)
+    if run_doors:
+        (
+            num_doors,
+            doors_batched,
+            door_bounds_flat,
+            door_can_open_flat,
+            door_open_in_u8,
+            stage_adv_u8,
+            door_out_spec,
+        ) = _prepare_door_buffers(world, tables, batch_size, stage_captured)
+        (
+            num_breakables,
+            brk_valid_flat,
+            brk_hp_in_flat,
+            has_bullet,
+            bullet_flat,
+            has_blast,
+            blast_flat,
+            brk_out_spec,
+        ) = _prepare_breakable_buffers(world, tables, batch_size, bullet_breakable_damage, blast_breakable_damage)
+    else:
+        num_doors, doors_batched = 0, False
+        door_bounds_flat, door_can_open_flat, door_open_in_u8 = dummy_f32, dummy_u8, dummy_u8
+        stage_adv_u8 = dummy_u8
+        door_out_spec = jax.ShapeDtypeStruct((1,), jnp.uint8)
+        num_breakables, has_bullet, has_blast = 0, False, False
+        brk_valid_flat, brk_hp_in_flat, bullet_flat, blast_flat = dummy_u8, dummy_f32, dummy_f32, dummy_f32
+        brk_out_spec = jax.ShapeDtypeStruct((1,), jnp.float32)
+
+    run_wp = (
+        tables.objective_zones is not None
+        and int(tables.objective_zones.shape[-2]) > 0
+        and int(tables.area_centers.shape[-2]) > 0
+        and int(tables.walk_next.shape[-1]) > 0
+    )
+    if run_wp:
+        zones = tables.objective_zones
+        assert zones is not None
+        wp_num_stages = int(zones.shape[1] if zones.ndim == 3 else zones.shape[0])
+        wp_zones_batched = 1 if zones.ndim == 3 else 0
+        wp_zones_cols = int(zones.shape[-1])
+        wp_zones_flat = zones.astype(jnp.float32).reshape(-1)
+        centers = tables.area_centers
+        wp_area_cap = int(centers.shape[-2])
+        wp_centers_batched = 1 if centers.ndim == 3 else 0
+        wp_centers_flat = centers.astype(jnp.float32).reshape(-1)
+        wp_num_areas = jnp.asarray(tables.num_areas, dtype=jnp.int32).reshape(-1)
+        wp_na_batched = 1 if wp_num_areas.size >= batch_size and jnp.asarray(tables.num_areas).ndim >= 1 else 0
+        wp_walk_cap = int(tables.walk_next.shape[-1])
+        wp_walk_batched = 1 if tables.walk_next.ndim == 3 else 0
+        wp_walk_flat = tables.walk_next.astype(jnp.int32).reshape(-1)
+        if tables.objective_area_idx is not None and int(tables.objective_area_idx.shape[-1]) > 0:
+            wp_oa_mode = 2 if tables.objective_area_idx.ndim == 2 else 1
+            wp_oa_stages = int(tables.objective_area_idx.shape[-1])
+            wp_oa_flat = tables.objective_area_idx.astype(jnp.int32).reshape(-1)
+        else:
+            wp_oa_mode, wp_oa_stages, wp_oa_flat = 0, 0, dummy_i32
+        wp_am_mode, wp_am_stages, wp_am_cap, wp_am_flat, _, _, _ = _prepare_obj_mask_and_resupply_buffers(tables)
+        wp_reset_u8 = (
+            ((next_stage != prev_stage)[:, None] | (~work_agents.alive) | (work_agents.alive & (~prev_agents.alive)))
+            .astype(jnp.uint8)
+            .reshape(total_agents)
+        )
+        has_moving = move_xy is not None
+        wp_moving_u8 = (
+            (
+                (move_xy.astype(jnp.float32)[..., 0] ** 2 + move_xy.astype(jnp.float32)[..., 1] ** 2)
+                > jnp.float32(0.0025)
+            )
+            .astype(jnp.uint8)
+            .reshape(total_agents)
+            if move_xy is not None
+            else dummy_u8
+        )
+    else:
+        wp_num_stages = wp_zones_batched = wp_zones_cols = 0
+        wp_area_cap = wp_centers_batched = wp_na_batched = wp_walk_cap = wp_walk_batched = 0
+        wp_oa_mode = wp_oa_stages = wp_am_mode = wp_am_stages = wp_am_cap = 0
+        has_moving = False
+        wp_zones_flat = wp_centers_flat = dummy_f32
+        wp_num_areas = wp_walk_flat = wp_oa_flat = dummy_i32
+        wp_am_flat = wp_reset_u8 = wp_moving_u8 = dummy_u8
+
+    b = CudaPipelineBuilder()
+    b.add_input("pos", work_agents.pos.astype(jnp.float32).reshape(total_agents, 3))
+    b.add_input("prev_pos", prev_agents.pos.astype(jnp.float32).reshape(total_agents, 3))
+    b.add_input("alive", work_agents.alive.astype(jnp.uint8).reshape(total_agents))
+    b.add_input("active", work_agents.active_mask.astype(jnp.uint8).reshape(total_agents))
+    b.add_input("live", (work_agents.active_mask & work_agents.alive).astype(jnp.uint8).reshape(total_agents))
+    b.add_input("team", work_agents.team.astype(jnp.int8).reshape(total_agents))
+    b.add_input("area_idx", work_agents.area_idx.astype(jnp.int32).reshape(total_agents))
+    b.add_input("door_bounds", door_bounds_flat)
+    b.add_input("door_can_open", door_can_open_flat)
+    b.add_input("door_open_in", door_open_in_u8)
+    b.add_input("stage_adv", stage_adv_u8)
+    b.add_input("brk_hp_in", brk_hp_in_flat)
+    b.add_input("brk_valid", brk_valid_flat)
+    b.add_input("bullet_brk", bullet_flat)
+    b.add_input("blast_brk", blast_flat)
+    b.add_input("wp_area_in", work_agents.waypoint_area_idx.astype(jnp.int32).reshape(total_agents))
+    b.add_input("wp_anchor_in", work_agents.waypoint_anchor_pos.astype(jnp.float32).reshape(total_agents, 3))
+    b.add_input("wp_stuck_in", work_agents.waypoint_stuck_ticks.astype(jnp.int32).reshape(total_agents))
+    b.add_input("wp_reset", wp_reset_u8)
+    b.add_input("wp_moving", wp_moving_u8)
+    b.add_input("next_stage", next_stage.astype(jnp.int32).reshape(batch_size))
+    b.add_input("wp_zones", wp_zones_flat)
+    b.add_input("wp_centers", wp_centers_flat)
+    b.add_input("wp_num_areas", wp_num_areas)
+    b.add_input("wp_walk", wp_walk_flat)
+    b.add_input("wp_oa", wp_oa_flat)
+    b.add_input("wp_am", wp_am_flat)
+    b.add_input("prev_tick", prev_tick.astype(jnp.int32).reshape(batch_size))
+    b.add_input("prev_outcome", prev_outcome.astype(jnp.int8).reshape(batch_size))
+    b.add_input("next_outcome", next_outcome.astype(jnp.int8).reshape(batch_size))
+    b.add_input("prev_ep_ret", prev_episode_return.astype(jnp.float32).reshape(total_agents))
+
+    b.add_output("door_open_out", door_out_spec, alias_of="door_open_in" if num_doors > 0 else None)
+    b.add_output("brk_hp_out", brk_out_spec, alias_of="brk_hp_in" if num_breakables > 0 else None)
+    b.add_output("wp_area_out", jax.ShapeDtypeStruct((total_agents,), jnp.int32), alias_of="wp_area_in")
+    b.add_output("wp_anchor_out", jax.ShapeDtypeStruct((total_agents, 3), jnp.float32), alias_of="wp_anchor_in")
+    b.add_output("wp_stuck_out", jax.ShapeDtypeStruct((total_agents,), jnp.int32), alias_of="wp_stuck_in")
+    b.add_output("out_reward", jax.ShapeDtypeStruct((total_agents,), jnp.float32))
+    b.add_output("out_ep_ret", jax.ShapeDtypeStruct((total_agents,), jnp.float32), alias_of="prev_ep_ret")
+    b.add_output("out_tick", jax.ShapeDtypeStruct((batch_size,), jnp.int32), alias_of="prev_tick")
+    b.add_output("out_terminated", jax.ShapeDtypeStruct((batch_size,), jnp.uint8))
+    b.add_output("out_truncated", jax.ShapeDtypeStruct((batch_size,), jnp.uint8))
+
+    if run_doors:
+        b.add_stage(
+            CUDA_DOORS_BREAKABLES_SOURCE,
+            CUDA_DOORS_BREAKABLES_KERNEL_NAME,
+            grid=batch_size,
+            block=min(_MAX_BLOCK_THREADS, max(1, num_doors, num_breakables)),
+            buffers=(
+                "pos",
+                "live",
+                "door_bounds",
+                "door_can_open",
+                "door_open_in",
+                "stage_adv",
+                "brk_hp_in",
+                "brk_valid",
+                "bullet_brk",
+                "blast_brk",
+                "door_open_out",
+                "brk_hp_out",
+            ),
+            i32_args=(
+                batch_size,
+                num_agents,
+                num_doors,
+                1 if doors_batched else 0,
+                num_breakables,
+                1 if has_bullet else 0,
+                1 if has_blast else 0,
+            ),
+            f32_args=(float(door_interact_range * door_interact_range),),
+        )
+
+    lane_grid = (batch_size + 63) // 64
+    if run_wp:
+        b.add_stage(
+            CUDA_WAYPOINTS_STEP_SOURCE,
+            CUDA_WAYPOINTS_STEP_KERNEL_NAME,
+            grid=lane_grid,
+            block=64,
+            buffers=(
+                "pos",
+                "prev_pos",
+                "alive",
+                "active",
+                "area_idx",
+                "wp_area_in",
+                "wp_anchor_in",
+                "wp_stuck_in",
+                "wp_reset",
+                "wp_moving",
+                "next_stage",
+                "wp_zones",
+                "wp_centers",
+                "wp_num_areas",
+                "wp_walk",
+                "wp_oa",
+                "wp_am",
+                "wp_area_out",
+                "wp_anchor_out",
+                "wp_stuck_out",
+            ),
+            i32_args=(
+                batch_size,
+                num_agents,
+                wp_num_stages,
+                wp_zones_batched,
+                wp_zones_cols,
+                wp_area_cap,
+                wp_centers_batched,
+                wp_na_batched,
+                wp_walk_cap,
+                wp_walk_batched,
+                wp_oa_mode,
+                wp_oa_stages,
+                wp_am_mode,
+                wp_am_stages,
+                wp_am_cap,
+                1,
+                1,
+                1 if has_moving else 0,
+            ),
+        )
+
+    b.add_stage(
+        CUDA_OUTCOME_REWARD_SOURCE,
+        CUDA_OUTCOME_REWARD_KERNEL_NAME,
+        grid=lane_grid,
+        block=64,
+        buffers=(
+            "prev_tick",
+            "prev_outcome",
+            "next_outcome",
+            "prev_ep_ret",
+            "active",
+            "team",
+            "out_reward",
+            "out_ep_ret",
+            "out_tick",
+            "out_terminated",
+            "out_truncated",
+        ),
+        i32_args=(batch_size, num_agents, int(max_ticks), int(attacking_team)),
+    )
+
+    outs = b.run()
+    ba = (batch_size, num_agents)
+    next_door_open = (
+        (outs["door_open_out"] != jnp.uint8(0)).reshape(batch_size, num_doors) if num_doors > 0 else world.door_open
+    )
+    next_brk_hp = outs["brk_hp_out"].reshape(batch_size, num_breakables) if num_breakables > 0 else world.breakable_hp
+    next_world = world._replace(door_open=next_door_open, breakable_hp=next_brk_hp) if run_doors else world
+    if run_wp:
+        wp_area = outs["wp_area_out"].reshape(ba)
+        wp_anchor = outs["wp_anchor_out"].reshape(*ba, 3)
+        wp_stuck = outs["wp_stuck_out"].reshape(ba)
+    else:
+        wp_area = jnp.full(ba, NO_INDEX, dtype=jnp.int32)
+        wp_anchor = jnp.copy(work_agents.pos.astype(jnp.float32))
+        wp_stuck = jnp.zeros(ba, dtype=jnp.int32)
+    return (
+        next_world,
+        wp_area,
+        wp_anchor,
+        wp_stuck,
+        outs["out_reward"].reshape(ba),
+        outs["out_ep_ret"].reshape(ba),
+        outs["out_tick"].reshape(batch_size),
+        (outs["out_terminated"] != jnp.uint8(0)).reshape(batch_size),
+        (outs["out_truncated"] != jnp.uint8(0)).reshape(batch_size),
+    )
+
+
 __all__ = [
     "CUDA_DOORS_BREAKABLES_KERNEL_NAME",
     "CUDA_DOORS_BREAKABLES_SOURCE",
@@ -1534,5 +1838,6 @@ __all__ = [
     "cuda_doors_breakables_step",
     "cuda_objectives_core_step",
     "cuda_outcome_reward_step",
+    "cuda_post_step_pipeline",
     "cuda_waypoints_step",
 ]

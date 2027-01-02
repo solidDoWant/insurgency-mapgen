@@ -38,6 +38,7 @@ from mapgen.sim.core._cuda_sim_step import (
     CudaPipelineBuilder,
     cuda_doors_breakables_step,
     cuda_outcome_reward_step,
+    cuda_post_step_pipeline,
 )
 from mapgen.sim.core.bvh import build_sight_bvh
 from mapgen.sim.core.doors import step_doors_and_breakables
@@ -1036,3 +1037,149 @@ def test_cuda_waypoints_step_cpp_cpu_parity(
         np.asarray(got.waypoint_anchor_pos), np.asarray(ref.waypoint_anchor_pos), atol=1e-6, rtol=0.0
     )
     np.testing.assert_array_equal(np.asarray(got.waypoint_stuck_ticks), np.asarray(ref.waypoint_stuck_ticks))
+
+
+@pytest.mark.skipif(shutil.which("g++") is None, reason="g++ unavailable")
+def test_cuda_post_step_pipeline_cpp_cpu_parity(  # noqa: PLR0915
+    doors_cpu_harness: tuple[ctypes.CDLL, Any, Any, Any],
+    waypoints_cpu_harness: tuple[ctypes.CDLL, Any, Any, Any],
+    outcome_cpu_harness: tuple[ctypes.CDLL, Any, Any, Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify bit-exact CPU C++ execution parity of chained ``doors -> waypoints -> outcome_reward`` pipeline."""
+    _lib_d, set_d, fn_d, _ = doors_cpu_harness
+    _lib_w, set_w, fn_w, _ = waypoints_cpu_harness
+    _lib_o, set_o, fn_o, _ = outcome_cpu_harness
+    setters = {
+        CUDA_DOORS_BREAKABLES_KERNEL_NAME: set_d,
+        CUDA_WAYPOINTS_STEP_KERNEL_NAME: set_w,
+        CUDA_OUTCOME_REWARD_KERNEL_NAME: set_o,
+    }
+    fns = {
+        CUDA_DOORS_BREAKABLES_KERNEL_NAME: fn_d,
+        CUDA_WAYPOINTS_STEP_KERNEL_NAME: fn_w,
+        CUDA_OUTCOME_REWARD_KERNEL_NAME: fn_o,
+    }
+
+    def _fake_pipeline(
+        stages: tuple[CudaPipelineStage, ...] | list[CudaPipelineStage],
+        result_shape_dtypes: Any,
+        **_kwargs: Any,
+    ) -> Any:
+        specs = result_shape_dtypes if isinstance(result_shape_dtypes, tuple) else (result_shape_dtypes,)
+
+        def _invoke(*inputs: jax.Array) -> Any:
+            in_np = [np.ascontiguousarray(np.asarray(a)) for a in inputs]
+            out_np = [np.zeros(s.shape, dtype=np.dtype(s.dtype)) for s in specs]
+            all_bufs = in_np + out_np
+            for st in stages:
+                kfn = fns[st.kernel_name]
+                set_fn = setters[st.kernel_name]
+                gx = int(st.grid) if isinstance(st.grid, int) else int(st.grid[0])
+                bx = int(st.block) if isinstance(st.block, int) else int(st.block[0])
+                c_args: list[Any] = [ctypes.c_void_p(all_bufs[bi].ctypes.data) for bi in st.buf_indices]
+                c_args.extend(ctypes.c_int32(int(v)) for v in st.i32_args)
+                c_args.extend(ctypes.c_float(float(v)) for v in st.f32_args)
+                c_args.extend(ctypes.c_int64(int(v)) for v in st.i64_args)
+                for b_idx in range(gx):
+                    for t_idx in range(bx):
+                        set_fn(b_idx, bx, t_idx)
+                        kfn(*c_args)
+            return tuple(jnp.asarray(a) for a in out_np)
+
+        return _invoke
+
+    monkeypatch.setattr("mapgen.sim.core._cuda_sim_step.make_cuda_ffi_pipeline", _fake_pipeline)
+
+    batch, num_agents, area_cap = 4, 4, 6
+    caps = BucketCaps(agents=num_agents, areas=area_cap, doors=2, breakables=3)
+    state = init_empty_state(jax.random.PRNGKey(61), batch, caps)
+    rng = np.random.default_rng(61)
+    pos = rng.uniform(-100.0, 100.0, size=(batch, num_agents, 3)).astype(np.float32)
+    prev_agents = state.agents._replace(
+        pos=jnp.asarray(pos),
+        alive=jnp.ones((batch, num_agents), dtype=jnp.bool_),
+        active_mask=jnp.ones((batch, num_agents), dtype=jnp.bool_),
+        team=jnp.broadcast_to(
+            jnp.asarray([TEAM_SECURITY, TEAM_SECURITY, TEAM_INSURGENT, TEAM_INSURGENT], dtype=jnp.int8)[None, :],
+            (batch, num_agents),
+        ),
+        area_idx=jnp.asarray(rng.integers(0, area_cap, size=(batch, num_agents), dtype=jnp.int32)),
+    )
+    work_agents = prev_agents._replace(pos=jnp.asarray(pos + 5.0))
+    world = state.world._replace(breakable_hp=jnp.full((batch, 3), 50.0, dtype=jnp.float32))
+    tables = SimStaticTables(
+        area_centers=jnp.asarray(rng.uniform(-200.0, 200.0, size=(area_cap, 3)), dtype=jnp.float32),
+        area_rects=jnp.zeros((area_cap, 4), dtype=jnp.float32),
+        area_heights=jnp.zeros((area_cap, 2), dtype=jnp.float32),
+        edge_src=jnp.zeros((4,), dtype=jnp.int32),
+        edge_dst=jnp.zeros((4,), dtype=jnp.int32),
+        edge_flags=jnp.zeros((4,), dtype=jnp.int16),
+        walk_next=jnp.asarray(rng.integers(0, area_cap, size=(area_cap, area_cap), dtype=np.int32)),
+        walk_dist=jnp.zeros((area_cap, area_cap), dtype=jnp.float32),
+        num_areas=jnp.int32(area_cap),
+        num_edges=jnp.int32(4),
+        num_doors=jnp.int32(2),
+        num_breakables=jnp.int32(3),
+        door_bounds=jnp.asarray([[0.0, 0.0, 0.0, 20.0, 20.0, 90.0], [200.0, 200.0, 0.0, 220.0, 220.0, 90.0]]),
+        door_valid=jnp.asarray([True, True], dtype=jnp.bool_),
+        breakable_bounds=jnp.zeros((3, 6), dtype=jnp.float32),
+        breakable_valid=jnp.asarray([True, True, False], dtype=jnp.bool_),
+        objective_zones=jnp.asarray([[0.0, 0.0, 0.0, 120.0], [100.0, 0.0, 0.0, 120.0]], dtype=jnp.float32),
+    )
+
+    prev_tick = jnp.asarray([0, 99, 10, 5], dtype=jnp.int32)
+    prev_outcome = jnp.asarray([OUTCOME_ONGOING, OUTCOME_ONGOING, OUTCOME_ATTACK_WIN, OUTCOME_ONGOING], dtype=jnp.int8)
+    next_outcome = jnp.asarray(
+        [OUTCOME_ONGOING, OUTCOME_ONGOING, OUTCOME_DEFEND_WIN, OUTCOME_ATTACK_WIN], dtype=jnp.int8
+    )
+    prev_stage = jnp.asarray([0, 0, 0, 0], dtype=jnp.int16)
+    next_stage = jnp.asarray([0, 1, 0, 0], dtype=jnp.int16)
+    stage_cap = jnp.asarray([False, True, False, True], dtype=jnp.bool_)
+    bullet_dmg = jnp.full((batch, 3), 20.0, dtype=jnp.float32)
+    move_xy = jnp.ones((batch, num_agents, 2), dtype=jnp.float32)
+
+    got_w, got_wp_a, got_wp_p, got_wp_s, got_rew, got_ep, got_t, got_term, got_trunc = cuda_post_step_pipeline(
+        prev_agents,
+        work_agents,
+        world,
+        tables,
+        prev_tick=prev_tick,
+        prev_outcome=prev_outcome,
+        next_outcome=next_outcome,
+        prev_stage=prev_stage,
+        next_stage=next_stage,
+        prev_episode_return=state.episode_return,
+        stage_captured=stage_cap,
+        bullet_breakable_damage=bullet_dmg,
+        blast_breakable_damage=None,
+        move_xy=move_xy,
+        enable_doors=True,
+        max_ticks=100,
+        attacking_team=TEAM_SECURITY,
+    )
+    ref_w = step_doors_and_breakables(
+        work_agents, world, tables, stage_advanced=stage_cap, bullet_breakable_damage=bullet_dmg, use_cuda_ffi=False
+    )
+    wp_reset = (next_stage != prev_stage)[:, None] | (~work_agents.alive) | (work_agents.alive & (~prev_agents.alive))
+    ref_wp = advance_waypoint_state(
+        work_agents,
+        tables,
+        next_stage,
+        reset_mask=wp_reset,
+        prev_pos=prev_agents.pos,
+        moving_mask=jnp.ones((batch, num_agents), dtype=jnp.bool_),
+        use_pallas=False,
+    )
+    np.testing.assert_array_equal(np.asarray(got_w.door_open), np.asarray(ref_w.door_open))
+    np.testing.assert_allclose(np.asarray(got_w.breakable_hp), np.asarray(ref_w.breakable_hp), atol=1e-6, rtol=0.0)
+    np.testing.assert_array_equal(np.asarray(got_wp_a), np.asarray(ref_wp.waypoint_area_idx))
+    np.testing.assert_allclose(np.asarray(got_wp_p), np.asarray(ref_wp.waypoint_anchor_pos), atol=1e-6, rtol=0.0)
+    np.testing.assert_array_equal(np.asarray(got_wp_s), np.asarray(ref_wp.waypoint_stuck_ticks))
+    assert list(np.asarray(got_t)) == [1, 100, 10, 6]
+    assert list(np.asarray(got_term)) == [False, False, True, True]
+    assert list(np.asarray(got_trunc)) == [False, True, False, False]
+    assert float(got_rew[3, 0]) == 1.0
+    assert float(got_rew[3, 2]) == -1.0
+    assert float(got_ep[3, 0]) == 1.0
+    assert float(got_ep[2, 0]) == 0.0

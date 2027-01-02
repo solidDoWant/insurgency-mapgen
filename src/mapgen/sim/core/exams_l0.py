@@ -820,6 +820,7 @@ def make_l0_combat_env_from_map_spec(
             max_ticks=reposition_kwargs["max_ticks"],
             tables=tables,
             l0_only=True,
+            active_lanes=active_lanes,
         )
         ctrl_obs = extract_commander_obs(
             base_obs,

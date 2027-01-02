@@ -1889,6 +1889,7 @@ def _build_obs_single_fused_dispatch(
     enemy_yaw_known: jax.Array | None,
     use_cuda_ffi: bool,
     pallas_interpret: bool,
+    active_lanes: jax.Array | None = None,
 ) -> jax.Array:
     """Prepare static/RNG buffers and run the fused CUDA FFI or Pallas-Triton kernel for ``build_obs_single``."""
     num_agents = int(state.agents.alive.shape[1])
@@ -1925,6 +1926,7 @@ def _build_obs_single_fused_dispatch(
             first_rocket_idx=first_rocket_idx,
             aim_noise=aim_noise,
             weapon_dropout=weapon_dropout,
+            active_lanes=active_lanes,
         )
     return build_obs_single_pallas(
         state,
@@ -1954,6 +1956,7 @@ def build_obs_single(
     fired: jax.Array | None = None,
     enemy_yaw_known: jax.Array | None = None,
     l0_only: bool = False,
+    active_lanes: jax.Array | None = None,
     use_pallas: bool | None = None,
     pallas_interpret: bool = False,
 ) -> jax.Array:
@@ -1991,6 +1994,7 @@ def build_obs_single(
             enemy_yaw_known=enemy_yaw_known,
             use_cuda_ffi=use_cuda_ffi,
             pallas_interpret=pallas_interpret,
+            active_lanes=active_lanes,
         )
 
     yaw_rad = jnp.deg2rad(agents.yaw[:, agent_idx].astype(jnp.float32))
@@ -2794,6 +2798,7 @@ def _build_obs_agents_pallas_dispatch(
     enemy_yaw_known: jax.Array | None,
     use_cuda_ffi: bool = False,
     pallas_interpret: bool = False,
+    active_lanes: jax.Array | None = None,
 ) -> jax.Array:
     """Prepare static/RNG buffers and run the fused CUDA FFI or Pallas-Triton kernel for ``build_obs_agents``."""
     num_agents = int(state.agents.alive.shape[1])
@@ -2831,6 +2836,7 @@ def _build_obs_agents_pallas_dispatch(
             first_rocket_idx=first_rocket_idx,
             aim_noise=aim_noise,
             weapon_dropout=weapon_dropout,
+            active_lanes=active_lanes,
         )
     return build_obs_agents_pallas(
         state,
@@ -2862,6 +2868,7 @@ def build_obs_agents(
     fired: jax.Array | None = None,
     enemy_yaw_known: jax.Array | None = None,
     l0_only: bool = False,
+    active_lanes: jax.Array | None = None,
     use_pallas: bool | None = None,
     pallas_interpret: bool = False,
 ) -> jax.Array:
@@ -2904,6 +2911,7 @@ def build_obs_agents(
             enemy_yaw_known=enemy_yaw_known,
             use_cuda_ffi=use_cuda_ffi,
             pallas_interpret=pallas_interpret,
+            active_lanes=active_lanes,
         )
 
     sl = slice(start_agent, end_agent)

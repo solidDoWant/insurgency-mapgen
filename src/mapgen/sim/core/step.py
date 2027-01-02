@@ -19,7 +19,7 @@ import jax
 import jax.numpy as jnp
 
 from mapgen.sim.core._cuda_ffi import cuda_ffi_available
-from mapgen.sim.core._cuda_sim_step import cuda_outcome_reward_step
+from mapgen.sim.core._cuda_sim_step import cuda_outcome_reward_step, cuda_post_step_pipeline
 from mapgen.sim.core.ballistics import CombatStepOut, step_ballistics
 from mapgen.sim.core.doors import step_doors_and_breakables
 from mapgen.sim.core.explosives import ExplosivesStepOut, step_explosives
@@ -566,6 +566,114 @@ def _finalize_tick_and_outcome(
     return next_state, reward, terminated, truncated
 
 
+def _run_fused_post_step(  # noqa: PLR0917
+    state: SimState,
+    agents_post_combat: AgentState,
+    obj_post_combat: ObjectiveState,
+    perc_post_combat: PerceptionState,
+    world_post_combat: WorldDynamicState,
+    eff_cache_damage: jax.Array,
+    tables: SimStaticTables,
+    config: SimConfig,
+    active_rules: ObjectiveRules,
+    *,
+    k_obj: jax.Array,
+    combat_out: CombatStepOut,
+    expl_out: ExplosivesStepOut,
+    move_xy: jax.Array | None,
+    resolved_max: int,
+    was_terminal: jax.Array,
+    next_rng_keys: jax.Array,
+    gear_before: GearToggleState | None,
+    gear_toggles: Any,
+    ext_before: ExtensionState | None,
+    cur_ext: ExtensionState | None,
+    effective_scripted_viewers: jax.Array | None,
+) -> tuple[SimState, jax.Array, jax.Array, jax.Array, jax.Array]:
+    """Run objectives + chained ``doors -> waypoints -> outcome_reward`` CUDA FFI pipeline."""
+    batch_size = int(state.tick.shape[0])
+    if config.enable_objectives:
+        obj_out = step_objectives(
+            agents_post_combat,
+            obj_post_combat,
+            eff_cache_damage,
+            tables,
+            config,
+            active_rules,
+            key=k_obj,
+            perception=perc_post_combat,
+        )
+        agents_post_obj = obj_out.agents
+        objectives_post_obj = obj_out.objectives
+        stage_captured = obj_out.stage_captured
+        perc_post_obj = perc_post_combat if obj_out.perception is None else obj_out.perception
+    else:
+        agents_post_obj = agents_post_combat
+        objectives_post_obj = obj_post_combat
+        stage_captured = jnp.zeros((batch_size,), dtype=jnp.bool_)
+        perc_post_obj = perc_post_combat
+
+    (
+        next_world,
+        wp_area,
+        wp_anchor,
+        wp_stuck,
+        reward,
+        ep_return,
+        final_tick,
+        terminated,
+        truncated,
+    ) = cuda_post_step_pipeline(
+        state.agents,
+        agents_post_obj,
+        world_post_combat,
+        tables,
+        prev_tick=state.tick,
+        prev_outcome=state.objectives.outcome,
+        next_outcome=objectives_post_obj.outcome,
+        prev_stage=state.objectives.stage,
+        next_stage=objectives_post_obj.stage,
+        prev_episode_return=state.episode_return,
+        stage_captured=stage_captured,
+        bullet_breakable_damage=combat_out.breakable_damage,
+        blast_breakable_damage=expl_out.breakable_damage,
+        move_xy=move_xy,
+        enable_doors=config.enable_doors,
+        max_ticks=resolved_max,
+        attacking_team=active_rules.attacking_team,
+    )
+    agents_post_wp = agents_post_obj._replace(
+        waypoint_area_idx=wp_area,
+        waypoint_anchor_pos=wp_anchor,
+        waypoint_stuck_ticks=wp_stuck,
+    )
+    next_gear: GearToggleState | None = (
+        step_gear_toggles(agents_post_wp, gear_before, gear_toggles) if gear_before is not None else None
+    )
+    stepped_state = SimState(
+        tick=final_tick,
+        episode_return=ep_return,
+        rng_key=next_rng_keys,
+        agents=agents_post_wp,
+        perception=perc_post_obj,
+        world=next_world,
+        objectives=objectives_post_obj,
+        controlled_mask=state.controlled_mask,
+        pickups=state.pickups if expl_out.pickups is None else expl_out.pickups,
+        gear=next_gear,
+        ext_state=cur_ext,
+        scripted_viewer_mask=None if state.scripted_viewer_mask is None else effective_scripted_viewers,
+    )
+    prev_for_freeze = _freeze_base_state(state, gear_before=gear_before, ext_before=ext_before)
+    next_state = jax.lax.cond(
+        jnp.any(was_terminal),
+        lambda ops: _freeze_terminal_lanes(was_terminal, ops[0], ops[1]),
+        lambda ops: ops[1],
+        (prev_for_freeze, stepped_state),
+    )
+    return next_state, reward, terminated, truncated, stage_captured
+
+
 def sim_step(
     key: jax.Array,
     state: SimState,
@@ -702,84 +810,111 @@ def sim_step(
         )
     )
 
-    # 5. Checkpoint objectives, doors/breakables, and pickups (trace-time gated by SimConfig).
-    (
-        agents_post_pickup,
-        objectives_post_obj,
-        perc_post_obj,
-        next_world,
-        next_pickups,
-        pickup_out,
-        stage_captured,
-    ) = _step_optional_world_subsystems(
-        k_obj=k_obj,
-        agents=agents_post_combat,
-        objectives=obj_post_combat,
-        perception=perc_post_combat,
-        world=world_post_combat,
-        eff_cache_damage=eff_cache_damage,
-        tables=tables,
-        config=config,
-        active_rules=active_rules,
-        combat_breakable_damage=combat_out.breakable_damage,
-        blast_breakable_damage=expl_out.breakable_damage,
-        pickups_in=state.pickups if expl_out.pickups is None else expl_out.pickups,
-        pickup_action=action.pickup,
+    # 5. Checkpoint objectives, doors/breakables, pickups, waypoints, and outcome/reward.
+    use_fused_post = (
+        composed_ext is None
+        and (not config.enable_pickups)
+        and isinstance(resolved_max, int)
+        and int(agents_post_combat.alive.size) > 0
+        and (not bool(jax.config.jax_disable_jit))
+        and cuda_ffi_available()
     )
-
-    # 5c. Optional weapon light, laser, and NVG toggles (alive agents only).
-    next_gear: GearToggleState | None = (
-        step_gear_toggles(agents_post_pickup, gear_before, action.gear_toggles) if gear_before is not None else None
-    )
-
-    # 5d. Optional plugin spawn and tick hooks (zero overhead when extensions is empty).
     active_lane = ~was_terminal
     active_fired = jnp.where(active_lane[:, None], combat_out.fired, jnp.bool_(False))
-    work_state = SimState(
-        tick=state.tick,
-        episode_return=state.episode_return,
-        rng_key=next_rng_keys,
-        agents=agents_post_pickup,
-        perception=perc_post_obj,
-        world=next_world,
-        objectives=objectives_post_obj,
-        controlled_mask=state.controlled_mask,
-        pickups=next_pickups,
-        gear=next_gear,
-        ext_state=cur_ext,
-        scripted_viewer_mask=None if state.scripted_viewer_mask is None else effective_scripted_viewers,
-    )
-    if composed_ext is not None and (composed_ext.has_on_spawn or composed_ext.has_on_tick):
-        work_state, cur_ext = _run_post_step_ext_hooks(
-            composed_ext,
-            k_spawn=k_ext_spawn,
-            k_tick=k_ext_tick,
-            work_state=work_state,
-            pre_obj_alive=agents_post_combat.alive,
-            active_lane=active_lane,
-            stage_captured=stage_captured,
-            eff_cache_damage=eff_cache_damage,
-            active_fired=active_fired,
+    if use_fused_post:
+        assert isinstance(resolved_max, int)
+        next_state, reward, terminated, truncated, stage_captured = _run_fused_post_step(
+            state,
+            agents_post_combat,
+            obj_post_combat,
+            perc_post_combat,
+            world_post_combat,
+            eff_cache_damage,
+            tables,
+            config,
+            active_rules,
+            k_obj=k_obj,
+            combat_out=combat_out,
+            expl_out=expl_out,
+            move_xy=action.move.move_xy,
+            resolved_max=resolved_max,
+            was_terminal=was_terminal,
+            next_rng_keys=next_rng_keys,
+            gear_before=gear_before,
+            gear_toggles=action.gear_toggles,
+            ext_before=ext_before,
             cur_ext=cur_ext,
+            effective_scripted_viewers=effective_scripted_viewers,
+        )
+        pickup_out = None
+    else:
+        (
+            agents_post_pickup,
+            objectives_post_obj,
+            perc_post_obj,
+            next_world,
+            next_pickups,
+            pickup_out,
+            stage_captured,
+        ) = _step_optional_world_subsystems(
+            k_obj=k_obj,
+            agents=agents_post_combat,
+            objectives=obj_post_combat,
+            perception=perc_post_combat,
+            world=world_post_combat,
+            eff_cache_damage=eff_cache_damage,
             tables=tables,
             config=config,
+            active_rules=active_rules,
+            combat_breakable_damage=combat_out.breakable_damage,
+            blast_breakable_damage=expl_out.breakable_damage,
+            pickups_in=state.pickups if expl_out.pickups is None else expl_out.pickups,
+            pickup_action=action.pickup,
         )
-
-    # 5e. Advance per-agent held nav waypoint with reach hysteresis (reset on stage change or death/respawn).
-    work_state = _update_step_waypoints(state, work_state, tables, move_xy=action.move.move_xy)
-
-    # 6. Increment tick, freeze already-terminal lanes, compute outcome-only reward & obs.
-    next_state, reward, terminated, truncated = _finalize_tick_and_outcome(
-        state,
-        work_state,
-        was_terminal=was_terminal,
-        resolved_max=resolved_max,
-        attacking_team=active_rules.attacking_team,
-        next_rng_keys=next_rng_keys,
-        gear_before=gear_before,
-        ext_before=ext_before,
-        cur_ext=cur_ext,
-    )
+        next_gear: GearToggleState | None = (
+            step_gear_toggles(agents_post_pickup, gear_before, action.gear_toggles) if gear_before is not None else None
+        )
+        work_state = SimState(
+            tick=state.tick,
+            episode_return=state.episode_return,
+            rng_key=next_rng_keys,
+            agents=agents_post_pickup,
+            perception=perc_post_obj,
+            world=next_world,
+            objectives=objectives_post_obj,
+            controlled_mask=state.controlled_mask,
+            pickups=next_pickups,
+            gear=next_gear,
+            ext_state=cur_ext,
+            scripted_viewer_mask=None if state.scripted_viewer_mask is None else effective_scripted_viewers,
+        )
+        if composed_ext is not None and (composed_ext.has_on_spawn or composed_ext.has_on_tick):
+            work_state, cur_ext = _run_post_step_ext_hooks(
+                composed_ext,
+                k_spawn=k_ext_spawn,
+                k_tick=k_ext_tick,
+                work_state=work_state,
+                pre_obj_alive=agents_post_combat.alive,
+                active_lane=active_lane,
+                stage_captured=stage_captured,
+                eff_cache_damage=eff_cache_damage,
+                active_fired=active_fired,
+                cur_ext=cur_ext,
+                tables=tables,
+                config=config,
+            )
+        work_state = _update_step_waypoints(state, work_state, tables, move_xy=action.move.move_xy)
+        next_state, reward, terminated, truncated = _finalize_tick_and_outcome(
+            state,
+            work_state,
+            was_terminal=was_terminal,
+            resolved_max=resolved_max,
+            attacking_team=active_rules.attacking_team,
+            next_rng_keys=next_rng_keys,
+            gear_before=gear_before,
+            ext_before=ext_before,
+            cur_ext=cur_ext,
+        )
     obs = (
         jnp.zeros((batch_size, 0), dtype=jnp.float32)
         if skip_obs
