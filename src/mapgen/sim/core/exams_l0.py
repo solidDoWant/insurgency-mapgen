@@ -26,7 +26,9 @@ from mapgen.sim.core.adapters import (
     PICKUP_ACTION_DIM,
     NpcPolicyFn,
     _attach_pickup_reward_and_info,
+    _build_team_pickup_order_obs,
     _decode_step_action,
+    _decode_team_step_action,
     _finalize_step_info,
     _merge_controlled_action,
     _resolve_tick_action,
@@ -130,6 +132,7 @@ from mapgen.sim.core.step import (
     sim_reset,
     sim_step,
 )
+from mapgen.sim.core.step_obs import build_obs_agents
 from mapgen.sim.env_contract import (
     ArraySpec,
     EnvSpec,
@@ -184,37 +187,104 @@ def _randomize_controlled_ordnance_loadout(
     caps: BucketCaps,
     *,
     controlled_agent: int,
+    n_att: int | None = None,
 ) -> SimState:
-    """Randomize the controlled agent's carried ordnance across realistic squad kits (all 8 ORD_* kinds)."""
+    """Randomize the controlled agent(s)' carried ordnance across realistic squad kits (all 8 ORD_* kinds)."""
     del caps
     batch_size = int(state.agents.alive.shape[0])
     kit_stock_tbl = jnp.asarray(_L0_SQUAD_KIT_GRENADE_STOCK, dtype=jnp.int16)
     kit_ub_kind_tbl = jnp.asarray(_L0_SQUAD_KIT_UNDERBARREL_KIND, dtype=jnp.int8)
     kit_ub_ammo_tbl = jnp.asarray(_L0_SQUAD_KIT_UNDERBARREL_AMMO, dtype=jnp.int16)
-    kit_idx = jax.random.randint(key, (batch_size,), 0, len(_L0_SQUAD_KIT_GRENADE_STOCK), dtype=jnp.int32)
-
-    chosen_stock = kit_stock_tbl[kit_idx]  # int16[B, NUM_ORD_KINDS]
-    chosen_frag = chosen_stock[:, ORD_FRAG]
-    chosen_ub_kind = kit_ub_kind_tbl[kit_idx]
-    chosen_ub_ammo = kit_ub_ammo_tbl[kit_idx]
+    if n_att is not None:
+        kit_idx = jax.random.randint(key, (batch_size, n_att), 0, len(_L0_SQUAD_KIT_GRENADE_STOCK), dtype=jnp.int32)
+        chosen_stock = kit_stock_tbl[kit_idx]  # int16[B, n_att, NUM_ORD_KINDS]
+        chosen_frag = chosen_stock[..., ORD_FRAG]
+        chosen_ub_kind = kit_ub_kind_tbl[kit_idx]
+        chosen_ub_ammo = kit_ub_ammo_tbl[kit_idx]
+        sel: int | slice = slice(None, n_att)
+    else:
+        kit_idx = jax.random.randint(key, (batch_size,), 0, len(_L0_SQUAD_KIT_GRENADE_STOCK), dtype=jnp.int32)
+        chosen_stock = kit_stock_tbl[kit_idx]  # int16[B, NUM_ORD_KINDS]
+        chosen_frag = chosen_stock[:, ORD_FRAG]
+        chosen_ub_kind = kit_ub_kind_tbl[kit_idx]
+        chosen_ub_ammo = kit_ub_ammo_tbl[kit_idx]
+        sel = controlled_agent
 
     next_pickups = (
         None
         if state.pickups is None
-        else state.pickups._replace(
-            grenade_stock=state.pickups.grenade_stock.at[:, controlled_agent, :].set(chosen_stock)
-        )
+        else state.pickups._replace(grenade_stock=state.pickups.grenade_stock.at[:, sel, :].set(chosen_stock))
     )
     next_weapon = state.agents.weapon._replace(
-        underbarrel_kind=state.agents.weapon.underbarrel_kind.at[:, controlled_agent].set(chosen_ub_kind),
-        underbarrel_ammo=state.agents.weapon.underbarrel_ammo.at[:, controlled_agent].set(chosen_ub_ammo),
+        underbarrel_kind=state.agents.weapon.underbarrel_kind.at[:, sel].set(chosen_ub_kind),
+        underbarrel_ammo=state.agents.weapon.underbarrel_ammo.at[:, sel].set(chosen_ub_ammo),
     )
     next_agents = state.agents._replace(
-        frag_stock=state.agents.frag_stock.at[:, controlled_agent].set(chosen_frag),
-        ordnance_stock=state.agents.ordnance_stock.at[:, controlled_agent, :].set(chosen_stock),
+        frag_stock=state.agents.frag_stock.at[:, sel].set(chosen_frag),
+        ordnance_stock=state.agents.ordnance_stock.at[:, sel, :].set(chosen_stock),
         weapon=next_weapon,
     )
     return state._replace(agents=next_agents, pickups=next_pickups)
+
+
+def _compute_loaded_reload_penalty(
+    prev_w: Any,
+    act_f: jax.Array,
+    *,
+    sel: int | slice,
+    alive: jax.Array,
+    not_knife_prev: jax.Array,
+    same_slot: jax.Array,
+    prev_clip: jax.Array,
+    prev_reload: jax.Array,
+    next_reload: jax.Array,
+    penalize_all_loaded_reloads: bool,
+    tables: SimStaticTables | None,
+) -> jax.Array:
+    """Compute loaded-gun reload penalty for single-agent or full-team L0 shaping."""
+    if not penalize_all_loaded_reloads:
+        tactical_reload_start = (
+            alive
+            & same_slot
+            & (prev_clip > jnp.int16(0))
+            & (prev_reload == jnp.int8(RELOAD_NONE))
+            & (next_reload == jnp.int8(RELOAD_TACTICAL))
+        )
+        return jnp.where(tactical_reload_start, jnp.float32(_TACTICAL_RELOAD_START_COST), jnp.float32(0.0))
+    loaded_reload_start = (
+        alive
+        & not_knife_prev
+        & same_slot
+        & (prev_clip > jnp.int16(0))
+        & (prev_reload == jnp.int8(RELOAD_NONE))
+        & (next_reload != jnp.int8(RELOAD_NONE))
+    )
+    loaded_reload_refused = (
+        alive
+        & not_knife_prev
+        & same_slot
+        & (prev_clip > jnp.int16(0))
+        & (prev_reload == jnp.int8(RELOAD_NONE))
+        & (next_reload == jnp.int8(RELOAD_NONE))
+        & (act_f[..., 10] > jnp.float32(0.0))
+    )
+    wt = (
+        tables.weapon_tables
+        if (tables is not None and isinstance(tables.weapon_tables, BallisticsTables))
+        else default_ballistics_tables()
+    )
+    wid_safe = jnp.clip(prev_w.weapon_id[:, sel], 0, int(wt.clip_size.shape[0]) - 1)
+    max_cap = jnp.maximum(wt.clip_size[wid_safe].astype(jnp.float32), jnp.float32(1.0))
+    fullness = jnp.clip(prev_clip.astype(jnp.float32) / max_cap, jnp.float32(0.0), jnp.float32(1.0))
+    return jnp.where(
+        loaded_reload_refused,
+        jnp.float32(_TACTICAL_RELOAD_START_COST),
+        jnp.where(
+            loaded_reload_start,
+            jnp.float32(_TACTICAL_RELOAD_START_COST) * (fullness * fullness),
+            jnp.float32(0.0),
+        ),
+    )
 
 
 def _empty_reload_and_dry_fire_shaping(
@@ -223,6 +293,7 @@ def _empty_reload_and_dry_fire_shaping(
     action: jax.Array,
     *,
     controlled_agent: int,
+    n_att: int | None = None,
     ordered_utility_kind: jax.Array | None = None,
     penalize_all_loaded_reloads: bool = False,
     tables: SimStaticTables | None = None,
@@ -230,84 +301,55 @@ def _empty_reload_and_dry_fire_shaping(
     """Apply ammo, tactical-reload, dry-fire, neutral empty-gun idle, empty-grenade, and no-vis pitch costs."""
     prev_w = prev_state.agents.weapon
     next_w = next_state.agents.weapon
-    act_f = jnp.asarray(action, dtype=jnp.float32)
-    alive = prev_state.agents.alive[:, controlled_agent] & next_state.agents.alive[:, controlled_agent]
-    prev_clip = prev_w.ammo_in_clip[:, controlled_agent]
-    next_clip = next_w.ammo_in_clip[:, controlled_agent]
-    prev_reload = prev_w.reload_kind[:, controlled_agent]
-    next_reload = next_w.reload_kind[:, controlled_agent]
-    same_slot = prev_w.slot[:, controlled_agent] == next_w.slot[:, controlled_agent]
-    has_spare = (jnp.max(prev_w.spare_mags[:, controlled_agent, :], axis=-1) > jnp.int16(0)) | (
-        prev_w.ammo_reserve[:, controlled_agent] > jnp.int16(0)
+    batch_size = int(prev_state.agents.alive.shape[0])
+    sel: int | slice = slice(None, n_att) if n_att is not None else controlled_agent
+    act_raw = jnp.asarray(action, dtype=jnp.float32)
+    act_f = act_raw.reshape((batch_size, n_att, -1)) if n_att is not None else act_raw
+    alive = prev_state.agents.alive[:, sel] & next_state.agents.alive[:, sel] & prev_state.agents.active_mask[:, sel]
+    prev_clip = prev_w.ammo_in_clip[:, sel]
+    next_clip = next_w.ammo_in_clip[:, sel]
+    prev_reload = prev_w.reload_kind[:, sel]
+    next_reload = next_w.reload_kind[:, sel]
+    same_slot = prev_w.slot[:, sel] == next_w.slot[:, sel]
+    has_spare = (jnp.max(prev_w.spare_mags[:, sel, :], axis=-1) > jnp.int16(0)) | (
+        prev_w.ammo_reserve[:, sel] > jnp.int16(0)
     )
-    has_next_spare = (jnp.max(next_w.spare_mags[:, controlled_agent, :], axis=-1) > jnp.int16(0)) | (
-        next_w.ammo_reserve[:, controlled_agent] > jnp.int16(0)
+    has_next_spare = (jnp.max(next_w.spare_mags[:, sel, :], axis=-1) > jnp.int16(0)) | (
+        next_w.ammo_reserve[:, sel] > jnp.int16(0)
     )
-    has_other_loaded = next_w.other_slot_clip[:, controlled_agent] > jnp.int16(0)
-    has_other_spare = (jnp.max(next_w.other_slot_spare_mags[:, controlled_agent, :], axis=-1) > jnp.int16(0)) | (
-        next_w.other_slot_reserve[:, controlled_agent] > jnp.int16(0)
+    has_other_loaded = next_w.other_slot_clip[:, sel] > jnp.int16(0)
+    has_other_spare = (jnp.max(next_w.other_slot_spare_mags[:, sel, :], axis=-1) > jnp.int16(0)) | (
+        next_w.other_slot_reserve[:, sel] > jnp.int16(0)
     )
-    not_knife_prev = prev_w.slot[:, controlled_agent] != jnp.int8(WEAPON_SLOT_KNIFE)
-    not_knife_next = next_w.slot[:, controlled_agent] != jnp.int8(WEAPON_SLOT_KNIFE)
+    not_knife_prev = prev_w.slot[:, sel] != jnp.int8(WEAPON_SLOT_KNIFE)
+    not_knife_next = next_w.slot[:, sel] != jnp.int8(WEAPON_SLOT_KNIFE)
     dry_fire = (
         alive
         & not_knife_prev
         & (prev_clip <= jnp.int16(0))
         & has_spare
         & (prev_reload == jnp.int8(RELOAD_NONE))
-        & (act_f[:, 9] > jnp.float32(0.0))
+        & (act_f[..., 9] > jnp.float32(0.0))
     )
     rounds_fired = jnp.where(
         alive & same_slot & (prev_reload == jnp.int8(RELOAD_NONE)) & (next_reload == jnp.int8(RELOAD_NONE)),
         jnp.maximum(prev_clip.astype(jnp.int32) - next_clip.astype(jnp.int32), jnp.int32(0)),
         jnp.int32(0),
     )
-    if penalize_all_loaded_reloads:
-        loaded_reload_start = (
-            alive
-            & not_knife_prev
-            & same_slot
-            & (prev_clip > jnp.int16(0))
-            & (prev_reload == jnp.int8(RELOAD_NONE))
-            & (next_reload != jnp.int8(RELOAD_NONE))
-        )
-        loaded_reload_refused = (
-            alive
-            & not_knife_prev
-            & same_slot
-            & (prev_clip > jnp.int16(0))
-            & (prev_reload == jnp.int8(RELOAD_NONE))
-            & (next_reload == jnp.int8(RELOAD_NONE))
-            & (act_f[:, 10] > jnp.float32(0.0))
-        )
-        wt = (
-            tables.weapon_tables
-            if (tables is not None and isinstance(tables.weapon_tables, BallisticsTables))
-            else default_ballistics_tables()
-        )
-        num_weapons = int(wt.clip_size.shape[0])
-        wid_safe = jnp.clip(prev_w.weapon_id[:, controlled_agent], 0, num_weapons - 1)
-        max_cap = jnp.maximum(wt.clip_size[wid_safe].astype(jnp.float32), jnp.float32(1.0))
-        fullness = jnp.clip(prev_clip.astype(jnp.float32) / max_cap, jnp.float32(0.0), jnp.float32(1.0))
-        loaded_reload_pen = jnp.where(
-            loaded_reload_refused,
-            jnp.float32(_TACTICAL_RELOAD_START_COST),
-            jnp.where(
-                loaded_reload_start,
-                jnp.float32(_TACTICAL_RELOAD_START_COST) * (fullness * fullness),
-                jnp.float32(0.0),
-            ),
-        )
-    else:
-        tactical_reload_start = (
-            alive
-            & same_slot
-            & (prev_clip > jnp.int16(0))
-            & (prev_reload == jnp.int8(RELOAD_NONE))
-            & (next_reload == jnp.int8(RELOAD_TACTICAL))
-        )
-        loaded_reload_pen = jnp.where(tactical_reload_start, jnp.float32(_TACTICAL_RELOAD_START_COST), jnp.float32(0.0))
-    not_switching = same_slot & (next_w.draw_timer[:, controlled_agent] <= jnp.float32(0.0))
+    loaded_reload_pen = _compute_loaded_reload_penalty(
+        prev_w,
+        act_f,
+        sel=sel,
+        alive=alive,
+        not_knife_prev=not_knife_prev,
+        same_slot=same_slot,
+        prev_clip=prev_clip,
+        prev_reload=prev_reload,
+        next_reload=next_reload,
+        penalize_all_loaded_reloads=penalize_all_loaded_reloads,
+        tables=tables,
+    )
+    not_switching = same_slot & (next_w.draw_timer[:, sel] <= jnp.float32(0.0))
     gun_empty_idle = (
         alive
         & not_knife_next
@@ -330,34 +372,33 @@ def _empty_reload_and_dry_fire_shaping(
     )
     empty_gun_idle = gun_empty_idle | knife_empty_idle
     if ordered_utility_kind is not None:
-        deploy_req = act_f[:, 12] > jnp.float32(0.0)
+        deploy_req = act_f[..., 12] > jnp.float32(0.0)
         ord_k = jnp.asarray(ordered_utility_kind, dtype=jnp.int8)
+        if n_att is not None and ord_k.ndim == 1:
+            ord_k = ord_k.reshape((batch_size, n_att))
         valid_order = (ord_k > jnp.int8(ORD_NONE)) & (ord_k < jnp.int8(NUM_ORD_KINDS))
         req_ord = jnp.where(deploy_req & valid_order, ord_k, jnp.int8(ORD_NONE))
     else:
-        req_ord = decode_flat_ordnance_kind(act_f[:, :FLAT_ACTION_DIM])
+        req_ord = decode_flat_ordnance_kind(act_raw[:, :FLAT_ACTION_DIM])
+        if n_att is not None:
+            req_ord = req_ord.reshape((batch_size, n_att))
     if prev_state.pickups is not None or ordered_utility_kind is not None:
-        ctrl_stock = agent_ordnance_stock(prev_state.agents, prev_state.pickups)[:, controlled_agent, :]
+        ctrl_stock = agent_ordnance_stock(prev_state.agents, prev_state.pickups)[:, sel, :]
         safe_req = jnp.clip(req_ord.astype(jnp.int32), 0, NUM_ORD_KINDS - 1)
-        has_req_stock = jnp.take_along_axis(ctrl_stock, safe_req[:, None], axis=-1)[:, 0] > jnp.int16(0)
+        has_req_stock = jnp.take_along_axis(ctrl_stock, safe_req[..., None], axis=-1)[..., 0] > jnp.int16(0)
         empty_grenade_order = alive & (req_ord > jnp.int8(ORD_NONE)) & (~has_req_stock)
     else:
         empty_grenade_order = (
-            alive
-            & (req_ord == jnp.int8(ORD_FRAG))
-            & (prev_state.agents.frag_stock[:, controlled_agent] <= jnp.int16(0))
+            alive & (req_ord == jnp.int8(ORD_FRAG)) & (prev_state.agents.frag_stock[:, sel] <= jnp.int16(0))
         )
     pitch_excess = jnp.clip(
-        (
-            jnp.abs(next_state.agents.pitch[:, controlled_agent].astype(jnp.float32))
-            - jnp.float32(_NO_VIS_PITCH_LIMIT_DEG)
-        )
+        (jnp.abs(next_state.agents.pitch[:, sel].astype(jnp.float32)) - jnp.float32(_NO_VIS_PITCH_LIMIT_DEG))
         / jnp.float32(90.0 - _NO_VIS_PITCH_LIMIT_DEG),
         jnp.float32(0.0),
         jnp.float32(1.0),
     )
     no_vis_pitch_pen = jnp.where(
-        alive & (~_sees_any_enemy(next_state)[:, controlled_agent]),
+        alive & (~_sees_any_enemy(next_state)[:, sel]),
         jnp.float32(_NO_VIS_EXTREME_PITCH_COST) * pitch_excess,
         jnp.float32(0.0),
     )
@@ -387,6 +428,7 @@ def _compute_duel_step_outcome(
     out: StepOut,
     *,
     controlled_agent: int,
+    n_att: int | None = None,
     damage_reward_scale: float | jax.Array,
     kill_reward: float | jax.Array,
     death_penalty: float | jax.Array,
@@ -395,9 +437,66 @@ def _compute_duel_step_outcome(
 ) -> _DuelStepOutcome:
     """Compute duel termination, sparse win/loss outcome reward, and dense combat shaping."""
     ctrl_team = next_state.agents.team[:, controlled_agent : controlled_agent + 1]
+    is_ally_mask = (next_state.agents.team == ctrl_team) & (next_state.agents.team != TEAM_NONE)
     is_enemy_mask = (next_state.agents.team != ctrl_team) & (next_state.agents.team != TEAM_NONE)
     prev_ctrl_team = prev_state.agents.team[:, controlled_agent : controlled_agent + 1]
+    prev_ally_mask = (prev_state.agents.team == prev_ctrl_team) & (prev_state.agents.team != TEAM_NONE)
     prev_enemy_mask = (prev_state.agents.team != prev_ctrl_team) & (prev_state.agents.team != TEAM_NONE)
+
+    if n_att is not None:
+        was_all_allies_dead = ~jnp.any(prev_state.agents.active_mask & prev_state.agents.alive & prev_ally_mask, axis=1)
+        all_allies_dead = ~jnp.any(next_state.agents.active_mask & next_state.agents.alive & is_ally_mask, axis=1)
+        was_duel_done = (
+            (prev_state.objectives.outcome != jnp.int8(OUTCOME_ONGOING))
+            | (~jnp.any(prev_state.agents.active_mask & prev_state.agents.alive & prev_enemy_mask, axis=1))
+            | was_all_allies_dead
+        )
+        all_enemies_dead = ~jnp.any(next_state.agents.active_mask & next_state.agents.alive & is_enemy_mask, axis=1)
+        duel_terminated = out.terminated | all_enemies_dead | all_allies_dead
+        duel_truncated = out.truncated & (~duel_terminated)
+
+        raw_outcome_reward = out.reward[:, :n_att].astype(jnp.float32)
+        duel_win = (~was_duel_done) & all_enemies_dead & (~all_allies_dead)
+        duel_loss_death = (~was_duel_done) & all_allies_dead & (~all_enemies_dead)
+        duel_timeout = (~was_duel_done) & duel_truncated
+        outcome_reward_b = jnp.where(
+            duel_win,
+            jnp.float32(1.0),
+            jnp.where(duel_timeout | duel_loss_death, jnp.float32(-1.0), jnp.float32(0.0)),
+        )
+        outcome_reward = jnp.where(
+            (duel_win | duel_timeout | duel_loss_death)[:, None],
+            outcome_reward_b[:, None],
+            jnp.where(was_duel_done[:, None], jnp.float32(0.0), raw_outcome_reward),
+        ).astype(jnp.float32)
+
+        prev_att_active = prev_state.agents.active_mask[:, :n_att] & prev_ally_mask[:, :n_att]
+        dmg = out.info["damage_dealt"][:, :n_att].astype(jnp.float32)
+        kills = out.info["kills"][:, :n_att].astype(jnp.float32)
+        deaths = out.info["deaths"][:, :n_att].astype(jnp.float32)
+        raw_team_dmg = out.info.get("team_damage")
+        raw_team_kills = out.info.get("team_kills")
+        team_dmg = raw_team_dmg[:, :n_att].astype(jnp.float32) if raw_team_dmg is not None else jnp.zeros_like(dmg)
+        team_kills = (
+            raw_team_kills[:, :n_att].astype(jnp.float32) if raw_team_kills is not None else jnp.zeros_like(kills)
+        )
+        shaped_reward = jnp.where(
+            prev_att_active,
+            outcome_reward
+            + jnp.float32(damage_reward_scale) * dmg
+            + jnp.float32(kill_reward) * kills
+            + jnp.float32(death_penalty) * deaths
+            + jnp.float32(team_damage_penalty) * team_dmg
+            + jnp.float32(team_kill_penalty) * team_kills,
+            jnp.float32(0.0),
+        ).astype(jnp.float32)
+        return _DuelStepOutcome(
+            outcome_reward=outcome_reward,
+            shaped_reward=shaped_reward,
+            duel_terminated=duel_terminated,
+            duel_truncated=duel_truncated,
+            duel_win=duel_win,
+        )
 
     was_duel_done = (
         (prev_state.objectives.outcome != jnp.int8(OUTCOME_ONGOING))
@@ -634,6 +733,216 @@ def _resolve_combat_step_params(
     return params, static_max_ticks, delay
 
 
+def _wrap_team_auto_reset[StateT](
+    raw_step: StepFn[StateT, jax.Array, Any],
+    reset_fn: ResetFn[StateT, jax.Array, Any],
+    *,
+    resolved_batch: int,
+    n_att: int,
+) -> StepFn[StateT, jax.Array, Any]:
+    """Wrap a full-team step function with per-env-lane auto-reset over ``B * n_att`` policy lanes."""
+
+    def _team_auto_reset_step(
+        key: PRNGKey,
+        state: StateT,
+        action: jax.Array,
+        params: Any,
+    ) -> tuple[StateT, StepOut]:
+        step_key, reset_key = jax.random.split(key)
+        next_state, step_out = raw_step(step_key, state, action, params)
+        done_flat = jnp.logical_or(step_out.terminated, step_out.truncated)
+        done_b = jnp.any(done_flat.reshape((resolved_batch, n_att)), axis=1)
+
+        def _do_reset() -> tuple[StateT, jax.Array]:
+            reset_state, reset_obs = reset_fn(reset_key, params)
+            merged_state = _select_lane_mask(done_b, reset_state, next_state)
+            merged_obs = jnp.where(done_flat[:, None], reset_obs, step_out.obs)
+            return merged_state, merged_obs
+
+        merged_state, merged_obs = jax.lax.cond(jnp.any(done_b), _do_reset, lambda: (next_state, step_out.obs))
+        info = dict(step_out.info)
+        info["final_obs"] = step_out.obs
+        return merged_state, make_step_out(
+            merged_obs, step_out.reward, step_out.terminated, step_out.truncated, info=info
+        )
+
+    return _team_auto_reset_step
+
+
+def _combat_team_step(
+    key: PRNGKey,
+    state: SimState,
+    action: jax.Array,
+    tables: SimStaticTables,
+    *,
+    config: SimConfig,
+    rules: ObjectiveRules,
+    eff_max_ticks: int | jax.Array,
+    dyn_lane_delay: jax.Array | None,
+    resolved_batch: int,
+    n_att: int,
+    num_agents: int,
+    step_obs_dim: int,
+    step_action_dim: int,
+    controlled_agent: int,
+    enable_pickups: bool,
+    pickup_reward: float,
+    active_npc: NpcPolicyFn,
+    ordered_utility_kind: jax.Array | None,
+    immediate_ordered_utility: bool,
+    damage_reward_scale: float,
+    kill_reward: float,
+    death_penalty: float,
+    team_damage_penalty: float,
+    team_kill_penalty: float,
+    penalize_all_loaded_reloads: bool,
+) -> tuple[SimState, StepOut]:
+    """Execute one full-team L0 combat duel step over all ``n_att`` attacker slots."""
+    policy_batch = resolved_batch * n_att
+    ctrl_team = state.agents.team[:, controlled_agent : controlled_agent + 1]
+    att_mask = state.agents.active_mask & (state.agents.team == ctrl_team) & (state.agents.team != TEAM_NONE)
+    valid_mask = (att_mask[:, :n_att] & state.agents.alive[:, :n_att]).reshape((policy_batch,))
+    ctrl_action = _decode_team_step_action(
+        action,
+        resolved_batch=resolved_batch,
+        n_att=n_att,
+        num_agents=num_agents,
+        step_action_dim=step_action_dim,
+        enable_pickups=enable_pickups,
+        enable_gear_toggles=False,
+        ordered_utility_kind=ordered_utility_kind,
+        immediate_ordered_utility=immediate_ordered_utility,
+    )
+    if state.gear is None:
+        ctrl_action = ctrl_action._replace(gear_toggles=None)
+    step_key, sim_action = _resolve_tick_action(
+        key,
+        state,
+        ctrl_action,
+        tables,
+        config=config,
+        active_rules=rules,
+        num_agents=num_agents,
+        controlled_agent=controlled_agent,
+        controlled_mask=att_mask,
+        npc_policy=active_npc,
+        throw_policy=None,
+    )
+    if dyn_lane_delay is not None:
+        sim_action = _apply_contact_delay_hold(
+            state, sim_action, controlled_agent=controlled_agent, lane_delay_ticks=dyn_lane_delay
+        )
+    next_state, out = sim_step(
+        step_key,
+        state,
+        sim_action,
+        tables,
+        config,
+        rules=rules,
+        max_ticks=eff_max_ticks,
+        scripted_viewer_mask=~att_mask,
+        skip_obs=True,
+    )
+    att_obs = build_obs_agents(
+        next_state, config, start_agent=0, stop_agent=n_att, max_ticks=eff_max_ticks, tables=tables, l0_only=True
+    )
+    if enable_pickups:
+        att_obs = jnp.concatenate([att_obs, _build_team_pickup_order_obs(next_state, n_att)], axis=-1)
+    ctrl_obs = att_obs.reshape((policy_batch, step_obs_dim))
+    duel_out = _compute_duel_step_outcome(
+        state,
+        next_state,
+        out,
+        controlled_agent=controlled_agent,
+        n_att=n_att,
+        damage_reward_scale=damage_reward_scale,
+        kill_reward=kill_reward,
+        death_penalty=death_penalty,
+        team_damage_penalty=team_damage_penalty,
+        team_kill_penalty=team_kill_penalty,
+    )
+    reload_shaping = _empty_reload_and_dry_fire_shaping(
+        state,
+        next_state,
+        action,
+        controlled_agent=controlled_agent,
+        n_att=n_att,
+        ordered_utility_kind=ordered_utility_kind,
+        penalize_all_loaded_reloads=penalize_all_loaded_reloads,
+        tables=tables,
+    )
+    term_flat = jnp.broadcast_to(duel_out.duel_terminated[:, None], (resolved_batch, n_att)).reshape((policy_batch,))
+    trunc_flat = jnp.broadcast_to(duel_out.duel_truncated[:, None], (resolved_batch, n_att)).reshape((policy_batch,))
+    shaped_reward = duel_out.shaped_reward.reshape((policy_batch,)) + jnp.where(
+        term_flat | trunc_flat, jnp.float32(0.0), reload_shaping.reshape((policy_batch,))
+    )
+    info = _finalize_step_info(out.info, ctrl_obs, None)
+    if enable_pickups:
+        pickup_completed = out.info.get("pickup_completed", jnp.zeros((resolved_batch,), dtype=jnp.bool_))
+        pickup_rew_flat = jnp.broadcast_to(
+            jnp.where(pickup_completed, jnp.float32(pickup_reward), jnp.float32(0.0))[:, None],
+            (resolved_batch, n_att),
+        ).reshape((policy_batch,))
+        shaped_reward = shaped_reward + jnp.where(valid_mask, pickup_rew_flat, jnp.float32(0.0))
+        _attach_pickup_reward_and_info(
+            jnp.zeros((resolved_batch,), dtype=jnp.float32),
+            info,
+            step_info=out.info,
+            pre_state=state,
+            next_state=next_state,
+            resolved_batch=resolved_batch,
+            pickup_reward=0.0,
+        )
+    info["outcome_reward"] = duel_out.outcome_reward.reshape((policy_batch,))
+    info["combat_reward"] = shaped_reward
+    info["valid_mask"] = valid_mask
+    info["terminal_timeout"] = trunc_flat
+    return next_state, make_step_out(ctrl_obs, shaped_reward, term_flat, trunc_flat, info=info)
+
+
+def _build_combat_reset_obs(
+    combat_state: SimState,
+    config: SimConfig,
+    tables: SimStaticTables,
+    *,
+    max_ticks: int | jax.Array,
+    controlled_agent: int,
+    n_att: int | None,
+    policy_batch: int,
+    step_obs_dim: int,
+    enable_pickups: bool,
+) -> jax.Array:
+    """Build initial L0 combat observations for single-agent or full-team mode."""
+    if n_att is not None:
+        att_obs = build_obs_agents(
+            combat_state,
+            config,
+            start_agent=0,
+            stop_agent=n_att,
+            max_ticks=max_ticks,
+            tables=tables,
+            l0_only=True,
+        )
+        if enable_pickups:
+            att_obs = jnp.concatenate([att_obs, _build_team_pickup_order_obs(combat_state, n_att)], axis=-1)
+        return att_obs.reshape((policy_batch, step_obs_dim))
+    base_obs = build_obs_single(
+        combat_state,
+        config,
+        agent_idx=controlled_agent,
+        max_ticks=max_ticks,
+        tables=tables,
+        l0_only=True,
+    )
+    return extract_commander_obs(
+        base_obs,
+        combat_state,
+        controlled_agent=controlled_agent,
+        controlled_mask=None,
+        include_pickup_obs=enable_pickups,
+    )
+
+
 def make_l0_combat_env_from_map_spec(
     map_spec: MapSpec,
     *,
@@ -668,6 +977,7 @@ def make_l0_combat_env_from_map_spec(
     dynamic_stage_params: bool = False,
     immediate_ordered_utility: bool = False,
     penalize_all_loaded_reloads: bool = False,
+    control_full_team: bool = False,
 ) -> tuple[EnvSpec, ResetFn[SimState, jax.Array, Any], StepFn[SimState, jax.Array, Any]]:
     """Build a pure-JAX L0 combat duel env spawning opponents within ``engagement_range``.
 
@@ -716,7 +1026,11 @@ def make_l0_combat_env_from_map_spec(
     rules = map_spec.rules
     num_agents = config.caps.agents
     _validate_controlled_agent(controlled_agent, num_agents)
+    n_att: int | None = (num_agents // 2) if control_full_team else None
+    if control_full_team and (n_att is None or n_att < 1):
+        raise ValueError(f"control_full_team requires num_agents >= 2, got {num_agents}")
     resolved_batch = _resolve_batch_size(map_spec.tables, batch_size)
+    policy_batch = resolved_batch * n_att if n_att is not None else resolved_batch
     active_npc: NpcPolicyFn = scripted_sim_action if npc_policy is None else npc_policy
     step_obs_dim = pickup_order_obs_dim(config.caps) if enable_pickups else l0_obs_dim(config.caps)
     step_action_dim = PICKUP_ACTION_DIM if enable_pickups else FLAT_ACTION_DIM
@@ -729,7 +1043,7 @@ def make_l0_combat_env_from_map_spec(
     spec = EnvSpec(
         obs_spec=ArraySpec(shape=(step_obs_dim,), dtype=jnp.float32),
         action_spec=ArraySpec(shape=(step_action_dim,), dtype=jnp.float32, low=-1.0, high=1.0),
-        batch_size=resolved_batch,
+        batch_size=policy_batch,
         num_agents=1,
         max_episode_steps=int(max_ticks),
         feature_mask_dims=config.caps.feature_mask_dims(),
@@ -785,6 +1099,7 @@ def make_l0_combat_env_from_map_spec(
             force_occluded_mask=force_occ,
             compute_obs=False,
             scripted_viewer_mask=l0_scripted_mask,
+            control_full_team=control_full_team,
             **reposition_kwargs,
         )
         if enable_pickups:
@@ -806,21 +1121,18 @@ def make_l0_combat_env_from_map_spec(
             combat_state,
             config.caps,
             controlled_agent=controlled_agent,
+            n_att=n_att,
         )
-        base_obs = build_obs_single(
+        ctrl_obs = _build_combat_reset_obs(
             combat_state,
             config,
-            agent_idx=controlled_agent,
+            tables,
             max_ticks=reposition_kwargs["max_ticks"],
-            tables=tables,
-            l0_only=True,
-        )
-        ctrl_obs = extract_commander_obs(
-            base_obs,
-            combat_state,
             controlled_agent=controlled_agent,
-            controlled_mask=None,
-            include_pickup_obs=enable_pickups,
+            n_att=n_att,
+            policy_batch=policy_batch,
+            step_obs_dim=step_obs_dim,
+            enable_pickups=enable_pickups,
         )
         return combat_state, ctrl_obs
 
@@ -839,6 +1151,35 @@ def make_l0_combat_env_from_map_spec(
             static_max_ticks=max_ticks,
             lane_delay_np=lane_delay_np,
         )
+        if n_att is not None:
+            return _combat_team_step(
+                key,
+                state,
+                action,
+                tables,
+                config=config,
+                rules=rules,
+                eff_max_ticks=eff_max_ticks,
+                dyn_lane_delay=dyn_lane_delay,
+                resolved_batch=resolved_batch,
+                n_att=n_att,
+                num_agents=num_agents,
+                step_obs_dim=step_obs_dim,
+                step_action_dim=step_action_dim,
+                controlled_agent=controlled_agent,
+                enable_pickups=enable_pickups,
+                pickup_reward=pickup_reward,
+                active_npc=active_npc,
+                ordered_utility_kind=ordered_utility_kind,
+                immediate_ordered_utility=immediate_ordered_utility,
+                damage_reward_scale=damage_reward_scale,
+                kill_reward=kill_reward,
+                death_penalty=death_penalty,
+                team_damage_penalty=team_damage_penalty,
+                team_kill_penalty=team_kill_penalty,
+                penalize_all_loaded_reloads=penalize_all_loaded_reloads,
+            )
+
         ctrl_action = _decode_step_action(
             action,
             resolved_batch=resolved_batch,
@@ -872,10 +1213,6 @@ def make_l0_combat_env_from_map_spec(
                 controlled_agent=controlled_agent,
                 lane_delay_ticks=dyn_lane_delay,
             )
-        l0_step_scripted = jnp.broadcast_to(
-            (jnp.arange(num_agents, dtype=jnp.int32) != jnp.int32(controlled_agent))[None, :],
-            (resolved_batch, num_agents),
-        )
         next_state, out = sim_step(
             step_key,
             state,
@@ -884,7 +1221,10 @@ def make_l0_combat_env_from_map_spec(
             config,
             rules=rules,
             max_ticks=eff_max_ticks,
-            scripted_viewer_mask=l0_step_scripted,
+            scripted_viewer_mask=jnp.broadcast_to(
+                (jnp.arange(num_agents, dtype=jnp.int32) != jnp.int32(controlled_agent))[None, :],
+                (resolved_batch, num_agents),
+            ),
             obs_agent_idx=controlled_agent,
             obs_l0_only=True,
         )
@@ -916,9 +1256,7 @@ def make_l0_combat_env_from_map_spec(
             tables=tables,
         )
         shaped_reward = duel_out.shaped_reward + jnp.where(
-            duel_out.duel_terminated | duel_out.duel_truncated,
-            jnp.float32(0.0),
-            reload_shaping,
+            duel_out.duel_terminated | duel_out.duel_truncated, jnp.float32(0.0), reload_shaping
         )
         info = _finalize_step_info(out.info, ctrl_obs, None)
         if enable_pickups:
@@ -931,15 +1269,13 @@ def make_l0_combat_env_from_map_spec(
                 resolved_batch=resolved_batch,
                 pickup_reward=pickup_reward,
             )
-        info["outcome_reward"] = duel_out.outcome_reward
-        info["combat_reward"] = shaped_reward
-        info["terminal_timeout"] = duel_out.duel_truncated
+        info.update(
+            outcome_reward=duel_out.outcome_reward,
+            combat_reward=shaped_reward,
+            terminal_timeout=duel_out.duel_truncated,
+        )
         return next_state, make_step_out(
-            ctrl_obs,
-            shaped_reward,
-            duel_out.duel_terminated,
-            duel_out.duel_truncated,
-            info=info,
+            ctrl_obs, shaped_reward, duel_out.duel_terminated, duel_out.duel_truncated, info=info
         )
 
     def _raw_step(
@@ -952,8 +1288,10 @@ def make_l0_combat_env_from_map_spec(
 
     _raw_step._step_with_ordered_utility = _step_with_ordered_utility  # ty: ignore[missing-attribute]
 
-    step_fn: StepFn[SimState, jax.Array, SimStaticTables] = (
-        auto_reset_step(_raw_step, reset_fn) if auto_reset else _raw_step
+    step_fn: StepFn[SimState, jax.Array, Any] = (
+        _wrap_team_auto_reset(_raw_step, reset_fn, resolved_batch=resolved_batch, n_att=n_att)
+        if (auto_reset and n_att is not None)
+        else (auto_reset_step(_raw_step, reset_fn) if auto_reset else _raw_step)
     )
     return spec, reset_fn, step_fn
 

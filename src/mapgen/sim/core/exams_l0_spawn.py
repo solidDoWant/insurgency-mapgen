@@ -1135,6 +1135,7 @@ def _reposition_for_combat(
     force_occluded_mask: jax.Array | None = None,
     compute_obs: bool = True,
     scripted_viewer_mask: jax.Array | None = None,
+    control_full_team: bool = False,
 ) -> tuple[SimState, jax.Array]:
     """Reposition active duelists to walkable engagement-range areas and refresh tick-0 perception."""
     batch_size, num_agents = state.agents.alive.shape
@@ -1267,13 +1268,15 @@ def _reposition_for_combat(
             jnp.where(keep_mask[..., None], snapped_pos, new_pos),
         ).astype(jnp.float32)
 
+    eff_ctrl = is_ctrl_team if control_full_team else is_ctrl
+    eff_scripted_mask = (~is_ctrl_team) if control_full_team else scripted_viewer_mask
     look_target = jnp.where(is_ctrl_team[..., None], ctrl_look_target[:, None, :], ctrl_center[:, None, :])
     new_yaw, new_pitch = _sample_combat_view_angles(
         k_view,
         state,
         new_pos,
         look_target,
-        is_ctrl=is_ctrl,
+        is_ctrl=eff_ctrl,
         active_duelists=keep_mask,
         aim_jitter_deg=aim_jitter_deg,
         off_axis_prob=off_axis_prob,
@@ -1295,14 +1298,14 @@ def _reposition_for_combat(
         agents,
         tables,
         config,
-        is_ctrl=is_ctrl,
+        is_ctrl=eff_ctrl,
         controlled_agent=controlled_agent,
         randomize_initial_state=randomize_initial_state,
     )
     new_weapon = _apply_low_ammo_reset(
         k_ammo,
         state._replace(agents=agents),
-        is_ctrl,
+        eff_ctrl,
         low_ammo_prob=low_ammo_prob,
         tables=tables,
     )
@@ -1313,12 +1316,12 @@ def _reposition_for_combat(
         agents,
         tables,
         config,
-        is_ctrl=is_ctrl,
+        is_ctrl=eff_ctrl,
         rand_supp=rand_supp,
         rand_supp_hold=rand_supp_hold,
-        scripted_viewer_mask=scripted_viewer_mask,
+        scripted_viewer_mask=eff_scripted_mask,
     )
-    eff_scripted = state.scripted_viewer_mask if scripted_viewer_mask is None else scripted_viewer_mask
+    eff_scripted = state.scripted_viewer_mask if eff_scripted_mask is None else eff_scripted_mask
     new_state = state._replace(agents=agents, perception=perc, scripted_viewer_mask=eff_scripted)
     obs = (
         _build_obs(new_state, config, max_ticks=max_ticks, tables=tables)

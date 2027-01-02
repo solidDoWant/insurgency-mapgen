@@ -1059,7 +1059,10 @@ def _decode_team_step_action(
     n_att: int,
     num_agents: int,
     step_action_dim: int,
+    enable_pickups: bool = False,
     enable_gear_toggles: bool = False,
+    ordered_utility_kind: jax.Array | None = None,
+    immediate_ordered_utility: bool = False,
 ) -> SimAction:
     """Decode ``float32[B * N_att, step_action_dim]`` into a multi-agent ``SimAction`` over ``[B, A]``."""
     policy_batch = resolved_batch * n_att
@@ -1069,8 +1072,28 @@ def _decode_team_step_action(
     att_act = act_arr.reshape((resolved_batch, n_att, step_action_dim))
     pad_slots = num_agents - n_att
     full_flat = jnp.pad(att_act[..., :FLAT_ACTION_DIM], [(0, 0), (0, pad_slots), (0, 0)])
+    full_ord_kind: jax.Array | None = None
+    if ordered_utility_kind is not None:
+        ord_arr = jnp.asarray(ordered_utility_kind, dtype=jnp.int8)
+        if ord_arr.shape == (policy_batch,):
+            ord_arr = ord_arr.reshape((resolved_batch, n_att))
+        full_ord_kind = jnp.pad(ord_arr, [(0, 0), (0, pad_slots)], constant_values=jnp.int8(ORD_NONE))
+    offset = FLAT_ACTION_DIM
+    pickup_mask: jax.Array | None = None
+    if enable_pickups:
+        att_pickup = jnp.clip(att_act[..., offset], jnp.float32(-1.0), jnp.float32(1.0)) > jnp.float32(0.0)
+        pickup_mask = jnp.pad(att_pickup, [(0, 0), (0, pad_slots)], constant_values=False)
+        offset += 1
     gear_mask: jax.Array | None = None
     if enable_gear_toggles:
-        att_gear = att_act[..., FLAT_ACTION_DIM : FLAT_ACTION_DIM + GEAR_TOGGLE_DIM] > jnp.float32(0.5)
+        att_gear = att_act[..., offset : offset + GEAR_TOGGLE_DIM] > jnp.float32(0.5)
         gear_mask = jnp.pad(att_gear, [(0, 0), (0, pad_slots), (0, 0)], constant_values=False)
-    return decode_per_agent_flat_actions(full_flat, gear_toggles=gear_mask)
+    ctrl_action = decode_per_agent_flat_actions(
+        full_flat,
+        gear_toggles=gear_mask,
+        ordered_utility_kind=full_ord_kind,
+        immediate_ordered_utility=immediate_ordered_utility,
+    )
+    if pickup_mask is not None:
+        ctrl_action = ctrl_action._replace(pickup=pickup_mask)
+    return ctrl_action

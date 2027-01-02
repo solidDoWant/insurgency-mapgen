@@ -26,6 +26,7 @@ from mapgen.sim.core import (
     obs_dim,
     train_level0_core,
     train_level1_core,
+    train_level2_core,
 )
 from mapgen.sim.core.ballistics import CombatAction
 from mapgen.sim.core.exams import CoreExamConfig, evaluate_policy_on_map
@@ -408,10 +409,10 @@ def test_level1_full_team_backwards_compat_and_validation(shared_map_spec: Any, 
     with pytest.raises(ValueError, match="control_full_team requires num_agents >= 2"):
         CoreTrainConfig(num_agents=1, control_full_team=True)
 
-    with pytest.raises(ValueError, match="control_full_team is only supported for level1"):
-        train_level0_core(
+    with pytest.raises(ValueError, match="control_full_team is only supported for level0 and level1"):
+        train_level2_core(
             shared_map_spec,
-            tmp_path / "l0_invalid",
+            tmp_path / "l2_invalid",
             CoreTrainConfig(
                 iterations=1,
                 batch_size=_BATCH_SIZE,

@@ -42,6 +42,7 @@ from mapgen.sim.core.adapters_obs import (
     GEAR_OBS_DIM,
     PICKUP_ORDER_OBS_DIM,
     _build_team_gear_obs,
+    _build_team_pickup_order_obs,
     _extract_commander_obs,
     _resolve_controlled_mask_tensor,
     _sample_l0_pickup_state,
@@ -76,6 +77,7 @@ from mapgen.sim.core.step import (
     randomize_episode_stage,
     sim_reset,
     sim_step,
+    slice_l0_obs,
 )
 from mapgen.sim.env_contract import (
     ArraySpec,
@@ -839,6 +841,7 @@ def make_level0_env(
     directive_local_radius_u: float = 0.0,
     immediate_ordered_utility: bool = False,
     reward_shaping: DenseRewardShaping | None = None,
+    control_full_team: bool = False,
     randomize_stage: bool = False,
     randomize_round_clock: bool = False,
     cache_stage_prob: float = 0.0,
@@ -862,34 +865,59 @@ def make_level0_env(
             _UNCOMMANDED_UTILITY_PRESS_PENALTY,
         )
 
-        base_spec, base_reset, base_step = _make_flat_env(
-            tables,
-            config,
-            decision_stride=1,
-            batch_size=batch_size,
-            rules=rules,
-            max_ticks=max_ticks,
-            controlled_agent=controlled_agent,
-            auto_reset=False,
-            npc_policy=npc_policy,
-            pickup_order_prob=pickup_order_prob,
-            pickup_grenade_prob=pickup_grenade_prob,
-            pickup_spawn_radius=pickup_spawn_radius,
-            pickup_reward=pickup_reward,
-            gear_toggles=gear_toggles,
-            reward_shaping=reward_shaping,
-            randomize_stage=randomize_stage,
-            randomize_round_clock=randomize_round_clock,
-            drop_macro_obs=True,
-            cache_stage_prob=cache_stage_prob,
-            cache_near_spawn_prob=cache_near_spawn_prob,
-            immediate_ordered_utility=immediate_ordered_utility,
-        )
+        if control_full_team:
+            base_spec, base_reset, base_step = _make_flat_team_env(
+                tables,
+                config,
+                decision_stride=1,
+                batch_size=batch_size,
+                rules=rules,
+                max_ticks=max_ticks,
+                auto_reset=False,
+                npc_policy=npc_policy,
+                pickup_order_prob=pickup_order_prob,
+                pickup_grenade_prob=pickup_grenade_prob,
+                pickup_spawn_radius=pickup_spawn_radius,
+                pickup_reward=pickup_reward,
+                gear_toggles=gear_toggles,
+                reward_shaping=reward_shaping,
+                randomize_stage=randomize_stage,
+                randomize_round_clock=randomize_round_clock,
+                drop_macro_obs=True,
+                cache_stage_prob=cache_stage_prob,
+                cache_near_spawn_prob=cache_near_spawn_prob,
+                immediate_ordered_utility=immediate_ordered_utility,
+            )
+        else:
+            base_spec, base_reset, base_step = _make_flat_env(
+                tables,
+                config,
+                decision_stride=1,
+                batch_size=batch_size,
+                rules=rules,
+                max_ticks=max_ticks,
+                controlled_agent=controlled_agent,
+                auto_reset=False,
+                npc_policy=npc_policy,
+                pickup_order_prob=pickup_order_prob,
+                pickup_grenade_prob=pickup_grenade_prob,
+                pickup_spawn_radius=pickup_spawn_radius,
+                pickup_reward=pickup_reward,
+                gear_toggles=gear_toggles,
+                reward_shaping=reward_shaping,
+                randomize_stage=randomize_stage,
+                randomize_round_clock=randomize_round_clock,
+                drop_macro_obs=True,
+                cache_stage_prob=cache_stage_prob,
+                cache_near_spawn_prob=cache_near_spawn_prob,
+                immediate_ordered_utility=immediate_ordered_utility,
+            )
         return wrap_level0_env_with_synthetic_directives(
             base_spec,
             base_reset,
             base_step,
             controlled_agent=controlled_agent,
+            control_full_team=control_full_team,
             auto_reset=auto_reset,
             directive_renew_ticks=directive_renew_ticks,
             directive_reward_scale=directive_reward_scale,
@@ -920,6 +948,29 @@ def make_level0_env(
             ),
             directive_utility_order_prob_scale=directive_utility_order_prob_scale,
             directive_local_radius_u=directive_local_radius_u,
+        )
+    if control_full_team:
+        return _make_flat_team_env(
+            tables,
+            config,
+            decision_stride=1,
+            batch_size=batch_size,
+            rules=rules,
+            max_ticks=max_ticks,
+            auto_reset=auto_reset,
+            npc_policy=npc_policy,
+            pickup_order_prob=pickup_order_prob,
+            pickup_grenade_prob=pickup_grenade_prob,
+            pickup_spawn_radius=pickup_spawn_radius,
+            pickup_reward=pickup_reward,
+            gear_toggles=gear_toggles,
+            reward_shaping=reward_shaping,
+            randomize_stage=randomize_stage,
+            randomize_round_clock=randomize_round_clock,
+            drop_macro_obs=True,
+            cache_stage_prob=cache_stage_prob,
+            cache_near_spawn_prob=cache_near_spawn_prob,
+            immediate_ordered_utility=immediate_ordered_utility,
         )
     return _make_flat_env(
         tables,
@@ -1021,55 +1072,55 @@ def _finalize_team_step_out[StateT](
     return next_state, make_step_out(next_obs_flat, reward_flat, term_flat, trunc_flat, info=info)
 
 
-def _make_flat_team_env(
-    tables: SimStaticTables,
+def _attach_team_pickup_info(
+    info: dict[str, Any],
+    *,
+    pre_state: SimState,
+    post_state: SimState,
+    resolved_batch: int,
+) -> dict[str, Any]:
+    """Attach per-lane pickup tracking flags to full-team step ``info``."""
+    pre_pickups = pre_state.pickups
+    post_pickups = post_state.pickups
+    zeros_b = jnp.zeros((resolved_batch,), dtype=jnp.bool_)
+    pickup_ordered = (pre_pickups.order_active & (~pre_pickups.order_completed)) if pre_pickups is not None else zeros_b
+    pickup_completed = (pickup_ordered & post_pickups.order_completed) if post_pickups is not None else zeros_b
+    is_grenade_order = (pre_pickups.order_item_kind == jnp.int8(PICKUP_GRENADE)) if pre_pickups is not None else zeros_b
+    pickup_active = (
+        (post_pickups.order_active & (~post_pickups.order_completed)) if post_pickups is not None else zeros_b
+    )
+    out_info = dict(info)
+    out_info["pickup_ordered"] = pickup_ordered
+    out_info["pickup_completed"] = pickup_completed
+    out_info["pickup_active"] = pickup_active
+    out_info["pickup_grenade_ordered"] = pickup_ordered & is_grenade_order
+    out_info["pickup_grenade_completed"] = pickup_completed & is_grenade_order
+    return out_info
+
+
+def _make_flat_team_reset_fn(
     config: SimConfig,
     *,
-    decision_stride: int,
-    batch_size: int | None,
-    rules: ObjectiveRules | None,
-    max_ticks: int | None,
-    auto_reset: bool,
-    npc_policy: NpcPolicyFn | None = None,
-    throw_policy: ThrowPolicyFn | None = None,
-    gear_toggles: bool = False,
-    reward_shaping: DenseRewardShaping | None = None,
-    randomize_stage: bool = False,
-    randomize_round_clock: bool = False,
-    cache_stage_prob: float = 0.0,
-    cache_near_spawn_prob: float = 0.0,
-) -> tuple[EnvSpec, ResetFn[SimState, jax.Array, SimStaticTables], StepFn[SimState, jax.Array, SimStaticTables]]:
-    """Build a parameter-shared full-team attacking-side flat-action environment.
-
-    Exposes all ``N_att = A // 2`` attacking-team slots as ``B * N_att`` policy lanes so
-    standard single-agent PPO trains one shared policy across the entire attacking team
-    while ``npc_policy`` drives defending-team slots only.
-    """
-    if decision_stride < 1:
-        raise ValueError(f"decision_stride must be >= 1, got {decision_stride}")
-    num_agents = config.caps.agents
-    n_att = num_agents // 2
-    if n_att < 1:
-        raise ValueError(f"control_full_team requires num_agents >= 2, got {num_agents}")
-
-    resolved_batch = _resolve_batch_size(tables, batch_size)
-    policy_batch = resolved_batch * n_att
-    active_rules, resolved_max_ticks = _resolve_rules_and_max_ticks(rules, max_ticks)
-    step_obs_dim = obs_dim(config.caps) + (GEAR_OBS_DIM if gear_toggles else 0)
-    step_action_dim = FLAT_ACTION_DIM + (GEAR_TOGGLE_DIM if gear_toggles else 0)
-
-    spec = EnvSpec(
-        obs_spec=ArraySpec(shape=(step_obs_dim,), dtype=jnp.float32),
-        action_spec=ArraySpec(shape=(step_action_dim,), dtype=jnp.float32, low=-1.0, high=1.0),
-        batch_size=policy_batch,
-        num_agents=1,
-        max_episode_steps=max(1, math.ceil(resolved_max_ticks / decision_stride)),
-        feature_mask_dims=config.caps.feature_mask_dims(),
-    )
-
-    def _extract_team_obs(full_obs: jax.Array, state: SimState) -> jax.Array:
-        att_obs = full_obs[:, :n_att, :]
-        return att_obs if not gear_toggles else jnp.concatenate([att_obs, _build_team_gear_obs(state, n_att)], axis=-1)
+    resolved_batch: int,
+    n_att: int,
+    num_agents: int,
+    policy_batch: int,
+    step_obs_dim: int,
+    active_rules: ObjectiveRules,
+    resolved_max_ticks: int,
+    npc_policy: NpcPolicyFn | None,
+    enable_pickups: bool,
+    pickup_order_prob: float,
+    pickup_grenade_prob: float,
+    pickup_spawn_radius: float,
+    gear_toggles: bool,
+    randomize_stage: bool,
+    randomize_round_clock: bool,
+    cache_stage_prob: float,
+    cache_near_spawn_prob: float,
+    extract_team_obs: Any,
+) -> ResetFn[SimState, jax.Array, SimStaticTables]:
+    """Build the reset closure for :func:`_make_flat_team_env`."""
 
     def reset_fn(key: PRNGKey, params: SimStaticTables) -> tuple[SimState, jax.Array]:
         run_stage_rand = randomize_stage and active_rules.num_stages > 1
@@ -1096,9 +1147,8 @@ def _make_flat_team_env(
             scripted_viewer_mask=team_scripted_reset,
         )
         if run_stage_rand:
-            k_stage = jax.random.fold_in(key, 7)
             state = randomize_episode_stage(
-                k_stage,
+                jax.random.fold_in(key, 7),
                 state,
                 params,
                 active_rules,
@@ -1108,19 +1158,133 @@ def _make_flat_team_env(
                 scripted_viewer_mask=team_scripted_reset,
             )
         if randomize_round_clock:
-            k_clock = jax.random.fold_in(key, 8)
-            state = randomize_episode_round_clock(k_clock, state, active_rules, max_ticks=resolved_max_ticks)
+            state = randomize_episode_round_clock(
+                jax.random.fold_in(key, 8), state, active_rules, max_ticks=resolved_max_ticks
+            )
         if obs_dirty:
             full_obs = _build_obs(state, config, max_ticks=resolved_max_ticks, tables=params)
+        if enable_pickups:
+            pickups = _sample_l0_pickup_state(
+                jax.random.fold_in(key, 9),
+                state,
+                config.caps,
+                controlled_agent=0,
+                pickup_order_prob=pickup_order_prob,
+                pickup_grenade_prob=pickup_grenade_prob,
+                pickup_spawn_radius=pickup_spawn_radius,
+            )
+            state = state._replace(pickups=pickups)
         if gear_toggles:
             state = state._replace(gear=init_gear_state(resolved_batch, config.caps))
-        return state, _extract_team_obs(full_obs, state).reshape((policy_batch, step_obs_dim))
+        return state, extract_team_obs(full_obs, state).reshape((policy_batch, step_obs_dim))
 
-    def step_fn(
+    return reset_fn
+
+
+def _make_flat_team_env(
+    tables: SimStaticTables,
+    config: SimConfig,
+    *,
+    decision_stride: int,
+    batch_size: int | None,
+    rules: ObjectiveRules | None,
+    max_ticks: int | None,
+    auto_reset: bool,
+    npc_policy: NpcPolicyFn | None = None,
+    throw_policy: ThrowPolicyFn | None = None,
+    pickup_order_prob: float = 0.0,
+    pickup_grenade_prob: float = DEFAULT_PICKUP_GRENADE_PROB,
+    pickup_spawn_radius: float = DEFAULT_PICKUP_SPAWN_RADIUS,
+    pickup_reward: float = DEFAULT_PICKUP_REWARD,
+    gear_toggles: bool = False,
+    reward_shaping: DenseRewardShaping | None = None,
+    randomize_stage: bool = False,
+    randomize_round_clock: bool = False,
+    drop_macro_obs: bool = False,
+    cache_stage_prob: float = 0.0,
+    cache_near_spawn_prob: float = 0.0,
+    immediate_ordered_utility: bool = False,
+) -> tuple[EnvSpec, ResetFn[SimState, jax.Array, SimStaticTables], StepFn[SimState, jax.Array, SimStaticTables]]:
+    """Build a parameter-shared full-team attacking-side flat-action environment.
+
+    Exposes all ``N_att = A // 2`` attacking-team slots as ``B * N_att`` policy lanes so
+    standard single-agent PPO trains one shared policy across the entire attacking team
+    while ``npc_policy`` drives defending-team slots only.
+    """
+    if decision_stride < 1:
+        raise ValueError(f"decision_stride must be >= 1, got {decision_stride}")
+    enable_pickups = _validate_pickup_config(
+        config,
+        decision_stride=decision_stride,
+        pickup_order_prob=pickup_order_prob,
+        pickup_grenade_prob=pickup_grenade_prob,
+        pickup_spawn_radius=pickup_spawn_radius,
+    )
+    num_agents = config.caps.agents
+    n_att = num_agents // 2
+    if n_att < 1:
+        raise ValueError(f"control_full_team requires num_agents >= 2, got {num_agents}")
+
+    resolved_batch = _resolve_batch_size(tables, batch_size)
+    policy_batch = resolved_batch * n_att
+    active_rules, resolved_max_ticks = _resolve_rules_and_max_ticks(rules, max_ticks)
+    base_obs_dim = l0_obs_dim(config.caps) if drop_macro_obs else obs_dim(config.caps)
+    step_obs_dim = (
+        base_obs_dim + (PICKUP_ORDER_OBS_DIM if enable_pickups else 0) + (GEAR_OBS_DIM if gear_toggles else 0)
+    )
+    step_action_dim = FLAT_ACTION_DIM + (1 if enable_pickups else 0) + (GEAR_TOGGLE_DIM if gear_toggles else 0)
+
+    spec = EnvSpec(
+        obs_spec=ArraySpec(shape=(step_obs_dim,), dtype=jnp.float32),
+        action_spec=ArraySpec(shape=(step_action_dim,), dtype=jnp.float32, low=-1.0, high=1.0),
+        batch_size=policy_batch,
+        num_agents=1,
+        max_episode_steps=max(1, math.ceil(resolved_max_ticks / decision_stride)),
+        feature_mask_dims=config.caps.feature_mask_dims(),
+    )
+
+    def _extract_team_obs(full_obs: jax.Array, state: SimState) -> jax.Array:
+        att_obs = (
+            slice_l0_obs(full_obs[:, :n_att, :], config.caps)
+            if (drop_macro_obs and int(full_obs.shape[-1]) != base_obs_dim)
+            else full_obs[:, :n_att, :]
+        )
+        parts = [att_obs]
+        if enable_pickups:
+            parts.append(_build_team_pickup_order_obs(state, n_att))
+        if gear_toggles:
+            parts.append(_build_team_gear_obs(state, n_att))
+        return parts[0] if len(parts) == 1 else jnp.concatenate(parts, axis=-1)
+
+    reset_fn = _make_flat_team_reset_fn(
+        config,
+        resolved_batch=resolved_batch,
+        n_att=n_att,
+        num_agents=num_agents,
+        policy_batch=policy_batch,
+        step_obs_dim=step_obs_dim,
+        active_rules=active_rules,
+        resolved_max_ticks=resolved_max_ticks,
+        npc_policy=npc_policy,
+        enable_pickups=enable_pickups,
+        pickup_order_prob=pickup_order_prob,
+        pickup_grenade_prob=pickup_grenade_prob,
+        pickup_spawn_radius=pickup_spawn_radius,
+        gear_toggles=gear_toggles,
+        randomize_stage=randomize_stage,
+        randomize_round_clock=randomize_round_clock,
+        cache_stage_prob=cache_stage_prob,
+        cache_near_spawn_prob=cache_near_spawn_prob,
+        extract_team_obs=_extract_team_obs,
+    )
+
+    def _step_with_ordered_utility(
         key: PRNGKey,
         state: SimState,
         action: jax.Array,
         params: SimStaticTables,
+        *,
+        ordered_utility_kind: jax.Array | None = None,
     ) -> tuple[SimState, StepOut]:
         scan_key, reset_key = jax.random.split(key) if auto_reset else (key, key)
         valid_mask = (state.agents.active_mask[:, :n_att] & state.agents.alive[:, :n_att]).reshape((policy_batch,))
@@ -1130,7 +1294,10 @@ def _make_flat_team_env(
             n_att=n_att,
             num_agents=num_agents,
             step_action_dim=step_action_dim,
+            enable_pickups=enable_pickups,
             enable_gear_toggles=gear_toggles,
+            ordered_utility_kind=ordered_utility_kind,
+            immediate_ordered_utility=immediate_ordered_utility,
         )
         if state.gear is None and not gear_toggles:
             ctrl_action = ctrl_action._replace(gear_toggles=None)
@@ -1190,6 +1357,12 @@ def _make_flat_team_env(
                         move_xy=tick_action.move.move_xy,
                     )[:, :n_att]
                 )
+            if enable_pickups:
+                step_reward = step_reward + jnp.where(
+                    out.info.get("pickup_completed", jnp.zeros((resolved_batch,), dtype=jnp.bool_))[:, None],
+                    jnp.float32(pickup_reward),
+                    jnp.float32(0.0),
+                ).astype(jnp.float32)
             next_carry = _StrideCarry(
                 state=_select_lane_mask(was_done, carry.state, stepped_state),
                 final_obs=jnp.where(was_done[:, None, None], carry.final_obs, step_obs),
@@ -1213,7 +1386,7 @@ def _make_flat_team_env(
             return next_carry, None
 
         final_carry, _ = jax.lax.scan(_body, init_carry, jax.random.split(scan_key, decision_stride))
-        return _finalize_team_step_out(
+        next_state, step_out = _finalize_team_step_out(
             final_carry,
             final_carry.state,
             resolved_batch=resolved_batch,
@@ -1225,7 +1398,26 @@ def _make_flat_team_env(
             reset_fn=reset_fn,
             params=params,
         )
+        if enable_pickups:
+            step_out = step_out._replace(
+                info=_attach_team_pickup_info(
+                    step_out.info,
+                    pre_state=state,
+                    post_state=final_carry.state,
+                    resolved_batch=resolved_batch,
+                )
+            )
+        return next_state, step_out
 
+    def step_fn(
+        key: PRNGKey,
+        state: SimState,
+        action: jax.Array,
+        params: SimStaticTables,
+    ) -> tuple[SimState, StepOut]:
+        return _step_with_ordered_utility(key, state, action, params, ordered_utility_kind=None)
+
+    step_fn._step_with_ordered_utility = _step_with_ordered_utility  # ty: ignore[missing-attribute]
     return spec, reset_fn, step_fn
 
 
@@ -1368,6 +1560,7 @@ def make_level0_env_from_map_spec(
     directive_local_radius_u: float = 0.0,
     immediate_ordered_utility: bool = False,
     reward_shaping: DenseRewardShaping | None = None,
+    control_full_team: bool = False,
     randomize_stage: bool = False,
     randomize_round_clock: bool = False,
     cache_stage_prob: float = 0.0,
@@ -1402,6 +1595,7 @@ def make_level0_env_from_map_spec(
         directive_local_radius_u=directive_local_radius_u,
         immediate_ordered_utility=immediate_ordered_utility,
         reward_shaping=reward_shaping,
+        control_full_team=control_full_team,
         randomize_stage=randomize_stage,
         randomize_round_clock=randomize_round_clock,
         cache_stage_prob=cache_stage_prob,

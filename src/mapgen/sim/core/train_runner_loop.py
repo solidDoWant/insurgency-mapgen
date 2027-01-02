@@ -95,8 +95,8 @@ def _build_level_env(
     l0_policy: LoadedCorePolicy | None = None,
 ) -> tuple[Any, Any, Any]:
     """Construct ``(env_spec, reset_fn, step_fn)`` for ``level`` with optional hierarchy and pickup tracking."""
-    if cfg.control_full_team and level != "level1":
-        raise ValueError(f"control_full_team is only supported for level1, got {level!r}")
+    if cfg.control_full_team and level not in ("level0", "level1"):
+        raise ValueError(f"control_full_team is only supported for level0 and level1, got {level!r}")
     if level == "level0":
         shaping = cfg.dense_shaping if cfg.use_dense_shaping else None
         env_spec, raw_reset_fn, raw_step_fn = make_level0_env_from_map_spec(
@@ -124,6 +124,7 @@ def _build_level_env(
             directive_local_radius_u=cfg.l0_directive_local_radius_u,
             immediate_ordered_utility=cfg.l0_immediate_ordered_utility,
             reward_shaping=shaping,
+            control_full_team=cfg.control_full_team,
             randomize_stage=cfg.randomize_stage,
             cache_stage_prob=cfg.cache_stage_prob,
             cache_near_spawn_prob=cfg.cache_near_spawn_prob,

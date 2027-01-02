@@ -218,6 +218,44 @@ def _build_pickup_order_obs(state: SimState, controlled_agent: int) -> jax.Array
     return jnp.nan_to_num(masked, nan=0.0, posinf=0.0, neginf=0.0).astype(jnp.float32)
 
 
+def _build_team_pickup_order_obs(state: SimState, n_att: int) -> jax.Array:
+    """Build per-attacker ``float32[B, n_att, PICKUP_ORDER_OBS_DIM]`` pickup-order target features."""
+    pickups = state.pickups
+    batch_size = int(state.tick.shape[0])
+    if pickups is None:
+        return jnp.zeros((batch_size, n_att, PICKUP_ORDER_OBS_DIM), dtype=jnp.float32)
+
+    active = pickups.order_active & (~pickups.order_completed)
+    agent_pos = state.agents.pos[:, :n_att, :].astype(jnp.float32)
+    rel = pickups.order_pos[:, None, :].astype(jnp.float32) - agent_pos
+    dist_sq = jnp.sum(rel * rel, axis=-1)
+    is_grenade = pickups.order_item_kind == jnp.int8(PICKUP_GRENADE)
+    ord_norm = jnp.where(
+        is_grenade,
+        pickups.order_ordnance_kind.astype(jnp.float32) / jnp.float32(max(NUM_ORD_KINDS - 1, 1)),
+        jnp.float32(0.0),
+    )
+    in_range = dist_sq <= jnp.float32(PICKUP_RANGE * PICKUP_RANGE)
+    active_ba = jnp.broadcast_to(active[:, None], (batch_size, n_att))
+    is_grenade_ba = jnp.broadcast_to(is_grenade[:, None], (batch_size, n_att))
+    ord_norm_ba = jnp.broadcast_to(ord_norm[:, None], (batch_size, n_att))
+
+    feats = jnp.stack(
+        [
+            active_ba.astype(jnp.float32),
+            rel[..., 0] / jnp.float32(_PICKUP_REL_POS_SCALE),
+            rel[..., 1] / jnp.float32(_PICKUP_REL_POS_SCALE),
+            rel[..., 2] / jnp.float32(_PICKUP_REL_POS_SCALE),
+            is_grenade_ba.astype(jnp.float32),
+            ord_norm_ba,
+            in_range.astype(jnp.float32),
+        ],
+        axis=-1,
+    )
+    masked = jnp.where(active_ba[..., None], feats, jnp.float32(0.0))
+    return jnp.nan_to_num(masked, nan=0.0, posinf=0.0, neginf=0.0).astype(jnp.float32)
+
+
 def _validate_controlled_agent(controlled_agent: int, num_agents: int) -> None:
     if controlled_agent < 0 or controlled_agent >= num_agents:
         raise ValueError(f"controlled_agent must be in [0, {num_agents}), got {controlled_agent}")
